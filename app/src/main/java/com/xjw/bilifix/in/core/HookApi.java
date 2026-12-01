@@ -46,6 +46,8 @@ public interface HookApi {
 
     boolean isAudioVideoSyncEnabled();
 
+    boolean isStoryPlaybackRecoveryEnabled();
+
     boolean isVerboseLoggingEnabled();
 
     /**

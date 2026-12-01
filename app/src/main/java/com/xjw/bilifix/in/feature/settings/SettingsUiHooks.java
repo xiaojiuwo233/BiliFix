@@ -18,6 +18,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_REGION_FIX
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_RELATION_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_SETTINGS_ENTRY;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_SPACE_DOMESTIC_MODULES_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_STORY_PLAYBACK_RECOVERY_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_SYSTEM_SHARE_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_VERBOSE_LOGGING_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_WALLET_FIX_ENABLED;
@@ -282,6 +283,15 @@ final class SettingsUiHooks {
                                 addPreference, setKey, setTitle, setSummary,
                                 setPersistent, setOrder,
                                 setOnPreferenceChangeListener, setChecked);
+                        addSwitch(repairCategory, switchConstructor,
+                                KEY_STORY_PLAYBACK_RECOVERY_ENABLED,
+                                "自动修复竖屏视频加载异常",
+                                "长时间运行时概率出现，没这个问题不要开启",
+                                settings.isStoryPlaybackRecoveryEnabled(), 8,
+                                changeListenerClass, context,
+                                addPreference, setKey, setTitle, setSummary,
+                                setPersistent, setOrder,
+                                setOnPreferenceChangeListener, setChecked);
                         Object enhanceCategory = createCategory(
                                 context, categoryConstructor, categoryTitleLayout,
                                 "增强", 1, setTitle, setLayoutResource, setOrder);
@@ -381,6 +391,8 @@ final class SettingsUiHooks {
                                 + " paidEmoticonFix=" + settings.isPaidEmoticonFixEnabled()
                                 + " systemShare=" + settings.isSystemShareEnabled()
                                 + " audioVideoSync=" + settings.isAudioVideoSyncEnabled()
+                                + " storyPlaybackRecovery="
+                                + settings.isStoryPlaybackRecoveryEnabled()
                                 + " verboseLogging=" + settings.isVerboseLoggingEnabled());
                         return null;
                     } catch (Throwable throwable) {

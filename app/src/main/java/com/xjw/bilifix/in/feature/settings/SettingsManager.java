@@ -62,6 +62,8 @@ public final class SettingsManager {
             "bilifix_system_share_enabled";
     static final String KEY_AUDIO_VIDEO_SYNC_ENABLED =
             "bilifix_audio_video_sync_enabled";
+    static final String KEY_STORY_PLAYBACK_RECOVERY_ENABLED =
+            "bilifix_story_playback_recovery_enabled";
     static final String KEY_VERBOSE_LOGGING_ENABLED =
             "bilifix_verbose_logging_enabled";
     static final String KEY_SETTINGS_ENTRY = "bilifix_settings_entry";
@@ -337,6 +339,10 @@ public final class SettingsManager {
         return state.audioVideoSync;
     }
 
+    public boolean isStoryPlaybackRecoveryEnabled() {
+        return state.storyPlaybackRecovery;
+    }
+
     public boolean isVerboseLoggingEnabled() {
         return state.verboseLogging;
     }
@@ -356,6 +362,7 @@ public final class SettingsManager {
         final boolean paidEmoticonFix;
         final boolean systemShare;
         final boolean audioVideoSync;
+        final boolean storyPlaybackRecovery;
         final boolean verboseLogging;
 
         Snapshot(
@@ -372,6 +379,7 @@ public final class SettingsManager {
                 boolean paidEmoticonFix,
                 boolean systemShare,
                 boolean audioVideoSync,
+                boolean storyPlaybackRecovery,
                 boolean verboseLogging) {
             this.articleFix = articleFix;
             this.dynamicArticleFix = dynamicArticleFix;
@@ -386,6 +394,7 @@ public final class SettingsManager {
             this.paidEmoticonFix = paidEmoticonFix;
             this.systemShare = systemShare;
             this.audioVideoSync = audioVideoSync;
+            this.storyPlaybackRecovery = storyPlaybackRecovery;
             this.verboseLogging = verboseLogging;
         }
 
@@ -394,7 +403,7 @@ public final class SettingsManager {
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
-                    DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
+                    DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED);
         }
 
@@ -427,6 +436,8 @@ public final class SettingsManager {
                     preferences.getBoolean(
                             KEY_AUDIO_VIDEO_SYNC_ENABLED, DEFAULT_FEATURE_ENABLED),
                     preferences.getBoolean(
+                            KEY_STORY_PLAYBACK_RECOVERY_ENABLED, DEFAULT_FEATURE_ENABLED),
+                    preferences.getBoolean(
                             KEY_VERBOSE_LOGGING_ENABLED, DEFAULT_FEATURE_ENABLED));
         }
 
@@ -445,6 +456,7 @@ public final class SettingsManager {
                     valueOf(values, KEY_PAID_EMOTICON_FIX_ENABLED),
                     valueOf(values, KEY_SYSTEM_SHARE_ENABLED),
                     valueOf(values, KEY_AUDIO_VIDEO_SYNC_ENABLED),
+                    valueOf(values, KEY_STORY_PLAYBACK_RECOVERY_ENABLED),
                     valueOf(values, KEY_VERBOSE_LOGGING_ENABLED));
         }
 
@@ -483,6 +495,8 @@ public final class SettingsManager {
                     intent.getBooleanExtra(
                             KEY_AUDIO_VIDEO_SYNC_ENABLED, fallback.audioVideoSync),
                     intent.getBooleanExtra(
+                            KEY_STORY_PLAYBACK_RECOVERY_ENABLED, fallback.storyPlaybackRecovery),
+                    intent.getBooleanExtra(
                             KEY_VERBOSE_LOGGING_ENABLED, fallback.verboseLogging));
         }
 
@@ -502,6 +516,7 @@ public final class SettingsManager {
                     .putExtra(KEY_PAID_EMOTICON_FIX_ENABLED, paidEmoticonFix)
                     .putExtra(KEY_SYSTEM_SHARE_ENABLED, systemShare)
                     .putExtra(KEY_AUDIO_VIDEO_SYNC_ENABLED, audioVideoSync)
+                    .putExtra(KEY_STORY_PLAYBACK_RECOVERY_ENABLED, storyPlaybackRecovery)
                     .putExtra(KEY_VERBOSE_LOGGING_ENABLED, verboseLogging);
         }
 
@@ -519,6 +534,7 @@ public final class SettingsManager {
                     && paidEmoticonFix == other.paidEmoticonFix
                     && systemShare == other.systemShare
                     && audioVideoSync == other.audioVideoSync
+                    && storyPlaybackRecovery == other.storyPlaybackRecovery
                     && verboseLogging == other.verboseLogging;
         }
 
@@ -538,6 +554,7 @@ public final class SettingsManager {
                     + " paidEmoticonFix=" + paidEmoticonFix
                     + " systemShare=" + systemShare
                     + " audioVideoSync=" + audioVideoSync
+                    + " storyPlaybackRecovery=" + storyPlaybackRecovery
                     + " verboseLogging=" + verboseLogging;
         }
     }
