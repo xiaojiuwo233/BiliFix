@@ -512,6 +512,56 @@ public final class DexSymbolResolver implements AutoCloseable {
         }
     }
 
+    public synchronized Method resolveMossHeaderMapMethod(Class<?> requestClass)
+            throws Throwable {
+        String owner = null;
+        if (hostVersion.isExact626()) {
+            owner = "Ip1.d";
+        } else if (hostVersion.isExact680()) {
+            owner = "qx1.e";
+        } else if (hostVersion.isExact690()) {
+            owner = "oec0";
+        } else if (hostVersion.versionCode() == 9_200_600L
+                && "6.9.0".equals(hostVersion.versionName())) {
+            owner = "fdc0";
+        }
+        if (owner != null) {
+            try {
+                Method method = module.declaredMethod(
+                        module.load(classLoader, owner), "a", requestClass, Set.class);
+                if (Modifier.isStatic(method.getModifiers())
+                        && method.getReturnType() == HashMap.class) {
+                    return method;
+                }
+            } catch (ReflectiveOperationException ignored) {
+                // Other builds can have different obfuscated owners for the same method.
+            }
+        }
+
+        try {
+            MethodDataList candidates = requireBridge().findMethod(FindMethod.create()
+                    .matcher(MethodMatcher.create()
+                            .paramTypes(requestClass.getName(), "java.util.Set")
+                            .returnType("java.util.HashMap")
+                            .usingStrings("x-bili-moss-engine-type")));
+            Method match = null;
+            for (MethodData candidate : candidates) {
+                if (!Modifier.isStatic(candidate.getModifiers())) continue;
+                if (match != null) {
+                    throw new NoSuchMethodException("multiple Kotlin Moss header map methods");
+                }
+                match = candidate.getMethodInstance(classLoader);
+            }
+            if (match == null) {
+                throw new NoSuchMethodException("Kotlin Moss header map method not found");
+            }
+            match.setAccessible(true);
+            return match;
+        } finally {
+            close();
+        }
+    }
+
     /** The 6.9 client handles menus after converting protobufs to render models. */
     public synchronized RenderImSymbols resolveRenderImMenuSymbols() {
         try {

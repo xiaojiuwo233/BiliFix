@@ -30,6 +30,7 @@ import com.xjw.bilifix.in.feature.location.IpLocationHooks;
 import com.xjw.bilifix.in.feature.live.LiveEntranceHooks;
 import com.xjw.bilifix.in.feature.modern.Modern626FeatureHooks;
 import com.xjw.bilifix.in.feature.modern.story.ModernStoryEntryHooks;
+import com.xjw.bilifix.in.feature.search.SearchResultHooks;
 import com.xjw.bilifix.in.feature.settings.SettingsManager;
 
 public final class BiliFixModule extends XposedModule implements HookApi {
@@ -137,12 +138,18 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         }
 
         if (mainProcess && hostVersion.isModern626OrNewer()) {
+            registerFeatures(classLoader);
             info("modern host feature set active");
         }
 
         info("hook installation finished: installed=" + hookHandles.size());
         closeDexSymbolResolver();
         schedulePostPackageInitialization();
+    }
+
+    private void registerFeatures(ClassLoader classLoader) {
+        SearchResultHooks search = new SearchResultHooks(this, classLoader, dexSymbolResolver);
+        settingsManager.setDomesticSearchResultsListener(search::installIfEnabled);
     }
 
     private synchronized void installApplicationSettingsHook(ClassLoader classLoader) {
@@ -306,6 +313,11 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     @Override
     public boolean isCommentIpLocationEnabled() {
         return settingsManager.isCommentIpLocationEnabled();
+    }
+
+    @Override
+    public boolean isDomesticSearchResultsEnabled() {
+        return settingsManager.isDomesticSearchResultsEnabled();
     }
 
     @Override

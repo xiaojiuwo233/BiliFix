@@ -8,6 +8,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.ARG_BILIFIX_SE
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_ABOUT;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_COMMENT_FREE_COPY_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_COMMENT_IP_LOCATION_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DOMESTIC_SEARCH_RESULTS_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_MODERN_GAME_CENTER_ENTRY;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_MODERN_LIVE_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_MODERN_MESSAGE_TOP_RIGHT_ENABLED;
@@ -231,6 +232,16 @@ final class SettingsUiHooks {
                                     createGameCenterClickListener(
                                             clickListenerClass, context));
                             module.invoke(addPreference, repairCategory, gameCenter);
+
+                            addSwitch(repairCategory, switchConstructor,
+                                    KEY_DOMESTIC_SEARCH_RESULTS_ENABLED,
+                                    "国内版搜索结果",
+                                    "额外显示活动，直播，图文等结果",
+                                    settings.isDomesticSearchResultsEnabled(), 2,
+                                    changeListenerClass, context,
+                                    addPreference, setKey, setTitle, setSummary,
+                                    setPersistent, setOrder,
+                                    setOnPreferenceChangeListener, setChecked);
 
                             Object storyCategory = createCategory(
                                     context, categoryConstructor, categoryTitleLayout,

@@ -38,6 +38,9 @@ public final class SettingsManager {
             "bilifix_modern_story_home_card_enabled";
     static final String KEY_MODERN_STORY_PLAYER_BUTTON_ENABLED =
             "bilifix_modern_story_player_button_enabled";
+    static final String KEY_DOMESTIC_SEARCH_RESULTS_ENABLED =
+            "bilifix_domestic_search_results_enabled";
+    private static final String LEGACY_KEY_SEARCH_RESULT_MODE = "bilifix_search_result_mode";
     static final String KEY_VERBOSE_LOGGING_ENABLED =
             "bilifix_verbose_logging_enabled";
     static final String KEY_RESTART_HOST = "bilifix_restart_host";
@@ -67,6 +70,8 @@ public final class SettingsManager {
     private volatile boolean modernStoryEnabled = DEFAULT_FEATURE_ENABLED;
     private volatile boolean modernStoryHomeCardEnabled = DEFAULT_FEATURE_ENABLED;
     private volatile boolean modernStoryPlayerButtonEnabled = DEFAULT_FEATURE_ENABLED;
+    private volatile boolean domesticSearchResultsEnabled = DEFAULT_FEATURE_ENABLED;
+    private volatile Runnable domesticSearchResultsListener;
     private volatile boolean verboseLoggingEnabled = DEFAULT_FEATURE_ENABLED;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -94,6 +99,8 @@ public final class SettingsManager {
                             modernStoryHomeCardEnabled),
                     intent.getBooleanExtra(KEY_MODERN_STORY_PLAYER_BUTTON_ENABLED,
                             modernStoryPlayerButtonEnabled),
+                    intent.getBooleanExtra(KEY_DOMESTIC_SEARCH_RESULTS_ENABLED,
+                            domesticSearchResultsEnabled),
                     intent.getBooleanExtra(KEY_VERBOSE_LOGGING_ENABLED,
                             verboseLoggingEnabled),
                     "broadcast");
@@ -109,6 +116,11 @@ public final class SettingsManager {
         new SettingsUiHooks(module, this).install(classLoader);
     }
 
+    public void setDomesticSearchResultsListener(Runnable listener) {
+        domesticSearchResultsListener = listener;
+        listener.run();
+    }
+
     boolean persist(Context context, String key, boolean value) {
         try {
             SharedPreferences preferences = preferences(context);
@@ -122,10 +134,16 @@ public final class SettingsManager {
             boolean modernStory;
             boolean modernStoryHomeCard;
             boolean modernStoryPlayerButton;
+            boolean domesticSearchResults;
+            boolean domesticSearchResultsChanged;
             boolean verboseLogging;
             // Keep the write, read-back and in-memory publication atomic with ensureLoaded().
             synchronized (stateLock) {
-                preferences.edit().putBoolean(key, value).apply();
+                SharedPreferences.Editor editor = preferences.edit().putBoolean(key, value);
+                if (KEY_DOMESTIC_SEARCH_RESULTS_ENABLED.equals(key)) {
+                    editor.remove(LEGACY_KEY_SEARCH_RESULT_MODE);
+                }
+                editor.apply();
                 profileIpLocation = preferences.getBoolean(
                         KEY_PROFILE_IP_LOCATION_ENABLED, DEFAULT_FEATURE_ENABLED);
                 commentIpLocation = preferences.getBoolean(
@@ -144,14 +162,16 @@ public final class SettingsManager {
                         DEFAULT_FEATURE_ENABLED);
                 modernStoryPlayerButton = preferences.getBoolean(
                         KEY_MODERN_STORY_PLAYER_BUTTON_ENABLED, DEFAULT_FEATURE_ENABLED);
+                domesticSearchResults = readDomesticSearchResultsEnabled(preferences);
                 verboseLogging = preferences.getBoolean(
                         KEY_VERBOSE_LOGGING_ENABLED, DEFAULT_FEATURE_ENABLED);
-                applyLocked(profileIpLocation, commentIpLocation, commentFreeCopy,
-                        modernLive, modernGameCenter,
+                domesticSearchResultsChanged = applyLocked(
+                        profileIpLocation, commentIpLocation, commentFreeCopy, modernLive, modernGameCenter,
                         modernMessageTopRight, modernStoryMaster, modernStory,
-                        modernStoryHomeCard, modernStoryPlayerButton, verboseLogging,
+                        modernStoryHomeCard, modernStoryPlayerButton, domesticSearchResults, verboseLogging,
                         "settings-page");
             }
+            if (domesticSearchResultsChanged) notifyDomesticSearchResultsChanged();
 
             Intent update = new Intent(SETTINGS_CHANGED_ACTION)
                     .setPackage(TARGET_PACKAGE)
@@ -165,6 +185,7 @@ public final class SettingsManager {
                     .putExtra(KEY_MODERN_STORY_ENABLED, modernStory)
                     .putExtra(KEY_MODERN_STORY_HOME_CARD_ENABLED, modernStoryHomeCard)
                     .putExtra(KEY_MODERN_STORY_PLAYER_BUTTON_ENABLED, modernStoryPlayerButton)
+                    .putExtra(KEY_DOMESTIC_SEARCH_RESULTS_ENABLED, domesticSearchResults)
                     .putExtra(KEY_VERBOSE_LOGGING_ENABLED, verboseLogging);
             context.sendBroadcast(update);
             module.info("setting persisted: key=" + key + " value=" + value
@@ -189,12 +210,13 @@ public final class SettingsManager {
         if (loaded || context == null) {
             return;
         }
+        boolean domesticSearchResultsChanged;
         synchronized (stateLock) {
             if (loaded) {
                 return;
             }
             SharedPreferences preferences = preferences(context);
-            apply(
+            domesticSearchResultsChanged = applyLocked(
                     preferences.getBoolean(KEY_PROFILE_IP_LOCATION_ENABLED,
                             DEFAULT_FEATURE_ENABLED),
                     preferences.getBoolean(KEY_COMMENT_IP_LOCATION_ENABLED,
@@ -211,10 +233,12 @@ public final class SettingsManager {
                             DEFAULT_FEATURE_ENABLED),
                     preferences.getBoolean(KEY_MODERN_STORY_PLAYER_BUTTON_ENABLED,
                             DEFAULT_FEATURE_ENABLED),
+                    readDomesticSearchResultsEnabled(preferences),
                     preferences.getBoolean(KEY_VERBOSE_LOGGING_ENABLED,
                             DEFAULT_FEATURE_ENABLED),
                     "shared-preferences");
         }
+        if (domesticSearchResultsChanged) notifyDomesticSearchResultsChanged();
     }
 
     private SharedPreferences preferences(Context context) {
@@ -264,6 +288,18 @@ public final class SettingsManager {
         return migratedValue;
     }
 
+    private static boolean readDomesticSearchResultsEnabled(SharedPreferences preferences) {
+        if (preferences.contains(KEY_DOMESTIC_SEARCH_RESULTS_ENABLED)) {
+            return preferences.getBoolean(KEY_DOMESTIC_SEARCH_RESULTS_ENABLED, DEFAULT_FEATURE_ENABLED);
+        }
+        try {
+            String previousMode = preferences.getString(LEGACY_KEY_SEARCH_RESULT_MODE, null);
+            return "domestic".equals(previousMode) || "old_international".equals(previousMode);
+        } catch (ClassCastException ignored) {
+            return DEFAULT_FEATURE_ENABLED;
+        }
+    }
+
     private void apply(
             boolean profileIpLocation,
             boolean commentIpLocation,
@@ -275,17 +311,20 @@ public final class SettingsManager {
             boolean modernStory,
             boolean modernStoryHomeCard,
             boolean modernStoryPlayerButton,
+            boolean domesticSearchResults,
             boolean verboseLogging,
             String source) {
+        boolean domesticSearchResultsChanged;
         synchronized (stateLock) {
-            applyLocked(profileIpLocation, commentIpLocation, commentFreeCopy,
-                    modernLive, modernGameCenter,
+            domesticSearchResultsChanged = applyLocked(
+                    profileIpLocation, commentIpLocation, commentFreeCopy, modernLive, modernGameCenter,
                     modernMessageTopRight, modernStoryMaster, modernStory,
-                    modernStoryHomeCard, modernStoryPlayerButton, verboseLogging, source);
+                    modernStoryHomeCard, modernStoryPlayerButton, domesticSearchResults, verboseLogging, source);
         }
+        if (domesticSearchResultsChanged) notifyDomesticSearchResultsChanged();
     }
 
-    private void applyLocked(
+    private boolean applyLocked(
             boolean profileIpLocation,
             boolean commentIpLocation,
             boolean commentFreeCopy,
@@ -296,8 +335,10 @@ public final class SettingsManager {
             boolean modernStory,
             boolean modernStoryHomeCard,
             boolean modernStoryPlayerButton,
+            boolean domesticSearchResults,
             boolean verboseLogging,
             String source) {
+        boolean domesticSearchResultsChanged = domesticSearchResultsEnabled != domesticSearchResults;
         boolean changed = !loaded
                 || this.profileIpLocationEnabled != profileIpLocation
                 || this.commentIpLocationEnabled != commentIpLocation
@@ -309,6 +350,7 @@ public final class SettingsManager {
                 || this.modernStoryEnabled != modernStory
                 || this.modernStoryHomeCardEnabled != modernStoryHomeCard
                 || this.modernStoryPlayerButtonEnabled != modernStoryPlayerButton
+                || domesticSearchResultsChanged
                 || this.verboseLoggingEnabled != verboseLogging;
         this.profileIpLocationEnabled = profileIpLocation;
         this.commentIpLocationEnabled = commentIpLocation;
@@ -320,6 +362,7 @@ public final class SettingsManager {
         this.modernStoryEnabled = modernStory;
         this.modernStoryHomeCardEnabled = modernStoryHomeCard;
         this.modernStoryPlayerButtonEnabled = modernStoryPlayerButton;
+        this.domesticSearchResultsEnabled = domesticSearchResults;
         this.verboseLoggingEnabled = verboseLogging;
         loaded = true;
         String message = "settings " + (changed ? "applied" : "unchanged")
@@ -334,12 +377,19 @@ public final class SettingsManager {
                 + " modernStory=" + modernStory
                 + " modernStoryHomeCard=" + modernStoryHomeCard
                 + " modernStoryPlayerButton=" + modernStoryPlayerButton
+                + " domesticSearchResults=" + domesticSearchResults
                 + " verboseLogging=" + verboseLogging;
         if (changed) {
             module.info(message);
         } else {
             module.debug(message);
         }
+        return domesticSearchResultsChanged;
+    }
+
+    private void notifyDomesticSearchResultsChanged() {
+        Runnable listener = domesticSearchResultsListener;
+        if (listener != null) listener.run();
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -404,6 +454,10 @@ public final class SettingsManager {
 
     public boolean isModernStoryPlayerButtonEnabled() {
         return modernStoryPlayerButtonEnabled;
+    }
+
+    public boolean isDomesticSearchResultsEnabled() {
+        return domesticSearchResultsEnabled;
     }
 
     public boolean isVerboseLoggingEnabled() {

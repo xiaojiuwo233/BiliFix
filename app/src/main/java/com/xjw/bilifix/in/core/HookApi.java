@@ -23,6 +23,8 @@ public interface HookApi {
 
     boolean isCommentIpLocationEnabled();
 
+    boolean isDomesticSearchResultsEnabled();
+
     boolean isCommentFreeCopyEnabled();
 
     boolean isModernLiveEnabled();
