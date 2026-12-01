@@ -37,6 +37,7 @@ public final class DexSymbolResolver implements AutoCloseable {
     private static final String STORY_DISABLED_LOG =
             "avatar click disabled for oversea/intl, do nothing";
     private static final String STORY_CLICK_EVENT = "main.homepage.avatar.0.click";
+    private static final String STORY_OVERSEAS_HELPER = "kntr.common.overseas.OverseasHelper";
     private static final String PHONE_SERVICE = "phone";
     private static final String CHINA_COUNTRY_CODE = "cn";
 
@@ -521,9 +522,10 @@ public final class DexSymbolResolver implements AutoCloseable {
             owner = "qx1.e";
         } else if (hostVersion.isExact690()) {
             owner = "oec0";
-        } else if (hostVersion.versionCode() == 9_200_600L
-                && "6.9.0".equals(hostVersion.versionName())) {
+        } else if (hostVersion.isExact690Patch()) {
             owner = "fdc0";
+        } else if (hostVersion.isExact6100()) {
+            owner = "sc40";
         }
         if (owner != null) {
             try {
@@ -1027,7 +1029,8 @@ public final class DexSymbolResolver implements AutoCloseable {
             if (!isBooleanNoArgStatic(invoked)) {
                 continue;
             }
-            int score = scoreSimCountryGateClass(invoked.getDeclaredClass());
+            int score = STORY_OVERSEAS_HELPER.equals(invoked.getDeclaredClassName())
+                    ? 50 : scoreSimCountryGateClass(invoked.getDeclaredClass());
             if (score <= 0) {
                 continue;
             }

@@ -22,6 +22,8 @@ public final class HostVersion {
     private static final long VERSION_CODE_671 = 9_161_100L;
     private static final long VERSION_CODE_680 = 9_180_100L;
     private static final long VERSION_CODE_690 = 9_200_300L;
+    private static final long VERSION_CODE_690_PATCH = 9_200_600L;
+    private static final long VERSION_CODE_6100 = 9_220_100L;
     private static final String MODERN_SENTINEL =
             "tv.danmaku.bili.khomeapi.service.HomeTabServiceKt";
 
@@ -113,6 +115,14 @@ public final class HostVersion {
         return VERSION_CODE_690 == versionCode && "6.9.0".equals(versionName);
     }
 
+    public boolean isExact690Patch() {
+        return VERSION_CODE_690_PATCH == versionCode && "6.9.0".equals(versionName);
+    }
+
+    public boolean isExact6100() {
+        return VERSION_CODE_6100 == versionCode && "6.10.0".equals(versionName);
+    }
+
     public boolean isModern630OrNewer() {
         return versionCode >= VERSION_CODE_630_ROUTING;
     }
@@ -133,7 +143,7 @@ public final class HostVersion {
     /** Versions whose user-facing features have been tested, including DexKit-resolved hosts. */
     public boolean isRecognizedCompatibleHost() {
         return isSupportedModernHost() || isExact660() || isExact671()
-                || isExact680() || isExact690();
+                || isExact680() || isExact690() || isExact690Patch() || isExact6100();
     }
 
     public boolean prefersSemanticSymbols() {
