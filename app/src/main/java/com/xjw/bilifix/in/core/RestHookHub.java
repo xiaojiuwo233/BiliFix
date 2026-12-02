@@ -42,7 +42,6 @@ public final class RestHookHub {
     private final List<CommonParamListener> commonParamListeners = new CopyOnWriteArrayList<>();
     private final List<UserAgentRewriter> userAgentRewriters = new CopyOnWriteArrayList<>();
     private final Set<String> installedGroups = new HashSet<>();
-    private volatile boolean interceptDeoptimized;
 
     public RestHookHub(HookApi module, ClassLoader classLoader) {
         this.module = module;
@@ -81,20 +80,12 @@ public final class RestHookHub {
                 + " groups=" + installedGroups.size());
     }
 
-    private void ensureInterceptDeoptimized(Method intercept) {
-        if (!interceptDeoptimized) {
-            interceptDeoptimized = true;
-            module.deoptimizeFeatureMethod(intercept);
-        }
-    }
-
     private void installRequestScopeHook() throws Throwable {
         Class<?> requestClass = module.load(classLoader, REQUEST_CLASS);
         Class<?> interceptorClass = module.load(classLoader, INTERCEPTOR_CLASS);
         Method requestUrl = module.declaredMethod(requestClass, "l");
         Method requestVerb = module.declaredMethod(requestClass, "h");
         Method intercept = module.declaredMethod(interceptorClass, "intercept", requestClass);
-        ensureInterceptDeoptimized(intercept);
 
         module.addHook("REST shared request scope", intercept, chain -> {
             Object request = chain.getArg(0);
@@ -105,12 +96,10 @@ public final class RestHookHub {
     }
 
     private void installCommonParamHook() throws Throwable {
-        Class<?> requestClass = module.load(classLoader, REQUEST_CLASS);
         Class<?> interceptorClass = module.load(classLoader, INTERCEPTOR_CLASS);
-        Method intercept = module.declaredMethod(interceptorClass, "intercept", requestClass);
+        // 90 code units: too large to be inlined, so no caller needs deoptimizing.
         Method addCommonParam = module.declaredMethod(
                 interceptorClass, "addCommonParam", Map.class);
-        ensureInterceptDeoptimized(intercept);
 
         module.addHook("REST shared common parameters", addCommonParam, chain -> {
             Object result = chain.proceed();
@@ -127,12 +116,14 @@ public final class RestHookHub {
     }
 
     private void installUserAgentHook() throws Throwable {
-        Class<?> requestClass = module.load(classLoader, REQUEST_CLASS);
+        Class<?> requestBuilderClass = module.load(classLoader, REQUEST_CLASS + "$a");
         Class<?> interceptorClass = module.load(classLoader, INTERCEPTOR_CLASS);
         Class<?> configClass = module.load(classLoader, CONFIG_CLASS);
-        Method intercept = module.declaredMethod(interceptorClass, "intercept", requestClass);
+        Method addHeader = module.declaredMethod(
+                interceptorClass, "addHeader", requestBuilderClass);
         Method userAgent = module.declaredMethod(configClass, "c");
-        ensureInterceptDeoptimized(intercept);
+        // addHeader calls the short (10 code units) dc.a.c() directly.
+        module.deoptimizeFeatureMethod(addHeader);
 
         module.addHook("REST shared user agent", userAgent, chain -> {
             Object result = chain.proceed();
@@ -169,21 +160,10 @@ public final class RestHookHub {
                 nextArgs -> runRequest(url, verb, chain, next, nextArgs));
     }
 
-    private void installGroup(String label, ThrowingAction action) {
-        if (installedGroups.contains(label)) {
-            return;
-        }
-        installedGroups.add(label);
-        try {
-            action.run();
-            module.info("REST shared hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("REST shared hook group unavailable: " + label, throwable);
+    private void installGroup(String label, HookApi.ThrowingAction action) {
+        if (installedGroups.add(label)) {
+            module.installGroup("REST shared " + label, action);
         }
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

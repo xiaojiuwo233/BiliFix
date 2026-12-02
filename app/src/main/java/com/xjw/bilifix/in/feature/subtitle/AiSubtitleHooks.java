@@ -8,10 +8,6 @@ import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.MossHookHub;
 
 import java.lang.reflect.Method;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.api.XposedInterface;
@@ -25,12 +21,8 @@ public final class AiSubtitleHooks {
     private final ClassLoader classLoader;
     private final MossHookHub mossHub;
     private final ThreadLocal<String> requestScope = new ThreadLocal<>();
-    private final Map<Object, Boolean> inspectedReplies =
-            Collections.synchronizedMap(new WeakHashMap<>());
     private final AtomicInteger requestLogCount = new AtomicInteger();
     private final AtomicInteger identityLogCount = new AtomicInteger();
-    private final AtomicInteger responseLogCount = new AtomicInteger();
-
     public AiSubtitleHooks(HookApi module, ClassLoader classLoader, MossHookHub mossHub) {
         this.module = module;
         this.classLoader = classLoader;
@@ -38,10 +30,10 @@ public final class AiSubtitleHooks {
     }
 
     public void install() {
-        installGroup("DmView compatible request identity", this::installMossIdentityHooks);
-        installGroup("DmView subtitle response diagnostics", this::installResponseDiagnostics);
-        installGroup("Chronos subtitle transport diagnostics",
-                () -> new SubtitleTransportHooks(module, classLoader).install());
+        module.installGroup("DmView compatible request identity", this::installMossIdentityHooks);
+        module.installGroup("DmView recovered track labels", this::installTrackLabels);
+        module.installGroup("AI subtitle file compatibility",
+                () -> new SubtitleFileCompat(module, classLoader).install());
     }
 
     private void installMossIdentityHooks() throws Throwable {
@@ -72,10 +64,35 @@ public final class AiSubtitleHooks {
                 }
                 String source = "Moss " + fullMethodName;
                 logRequest(source, requestInspector.summarize(chain.getArg(1)));
-                return withScope(source, () -> next.proceed(args));
+                return HookApi.withScope(requestScope, source, () -> next.proceed(args));
             }
         });
         registerMossOkHttpScope();
+    }
+
+    private void installTrackLabels() throws Throwable {
+        Class<?> replyClass = module.load(classLoader,
+                "com.bapis.bilibili.community.service.dm.v1.DmViewReply");
+        Class<?> videoSubtitleClass = module.load(classLoader,
+                "com.bapis.bilibili.community.service.dm.v1.VideoSubtitle");
+        Class<?> subtitleItemClass = module.load(classLoader,
+                "com.bapis.bilibili.community.service.dm.v1.SubtitleItem");
+        Method getSubtitle = module.publicMethod(replyClass, "getSubtitle");
+        RecoveredSubtitleLabeler labeler = new RecoveredSubtitleLabeler(
+                module, videoSubtitleClass, subtitleItemClass);
+
+        module.addHook("AI subtitle DmView response", getSubtitle, hookChain -> {
+            Object result = hookChain.proceed();
+            if (!module.isAiSubtitleEnabled()) {
+                return result;
+            }
+            try {
+                return labeler.labelRecoveredTracks(result);
+            } catch (Throwable throwable) {
+                module.error("AI subtitle recovered-track label failed", throwable);
+                return result;
+            }
+        });
     }
 
     private void registerIdentityRewriter(
@@ -88,7 +105,7 @@ public final class AiSubtitleHooks {
             try {
                 SubtitleRequestIdentity.RewriteResult rewritten = rewriter.rewrite(bytes);
                 int sequence = identityLogCount.incrementAndGet();
-                if (shouldSample(sequence, 20, 100)) {
+                if (HookApi.shouldSample(sequence, 20, 100)) {
                     module.debug(label + " rewritten: source=" + source
                             + " oldIdentity=" + rewritten.originalIdentity
                             + " newIdentity=" + rewritten.rewrittenIdentity
@@ -120,102 +137,14 @@ public final class AiSubtitleHooks {
                 Uri uri = Uri.parse(url);
                 String source = "Moss-OkHttp " + uri.getEncodedPath();
                 logRequest(source, "network-dispatch");
-                return withScope(source, () -> next.proceed(args));
+                return HookApi.withScope(requestScope, source, () -> next.proceed(args));
             }
         });
-    }
-
-    private void installResponseDiagnostics() throws Throwable {
-        Class<?> replyClass = module.load(classLoader,
-                "com.bapis.bilibili.community.service.dm.v1.DmViewReply");
-        Class<?> videoSubtitleClass = module.load(classLoader,
-                "com.bapis.bilibili.community.service.dm.v1.VideoSubtitle");
-        Class<?> subtitleItemClass = module.load(classLoader,
-                "com.bapis.bilibili.community.service.dm.v1.SubtitleItem");
-        Method getSubtitle = module.publicMethod(replyClass, "getSubtitle");
-        Method hasSubtitle = module.publicMethod(replyClass, "hasSubtitle");
-        Method getSubtitlesList = module.publicMethod(
-                videoSubtitleClass, "getSubtitlesList");
-        Method getLan = module.publicMethod(subtitleItemClass, "getLan");
-        Method getLanDoc = module.publicMethod(subtitleItemClass, "getLanDoc");
-        Method getTypeValue = module.publicMethod(subtitleItemClass, "getTypeValue");
-        Method getAiTypeValue = module.publicMethod(subtitleItemClass, "getAiTypeValue");
-        Method getAiStatusValue = module.publicMethod(subtitleItemClass, "getAiStatusValue");
-        Method getSubtitleUrl = module.publicMethod(subtitleItemClass, "getSubtitleUrl");
-        RecoveredSubtitleLabeler labeler = new RecoveredSubtitleLabeler(
-                module, videoSubtitleClass, subtitleItemClass);
-
-        module.addHook("AI subtitle DmView response", getSubtitle, hookChain -> {
-            Object result = hookChain.proceed();
-            module.ensureFeatureSettings(currentApplication());
-            Object reply = hookChain.getThisObject();
-            if (!module.isAiSubtitleEnabled()) {
-                return result;
-            }
-            try {
-                result = labeler.labelRecoveredTracks(result);
-            } catch (Throwable throwable) {
-                module.error("AI subtitle recovered-track label failed", throwable);
-            }
-            if (reply == null || !markReply(reply)) {
-                return result;
-            }
-            try {
-                boolean present = Boolean.TRUE.equals(module.invoke(hasSubtitle, reply));
-                Object value = result;
-                Object listValue = value == null
-                        ? null : module.invoke(getSubtitlesList, value);
-                List<?> tracks = listValue instanceof List
-                        ? (List<?>) listValue : Collections.emptyList();
-                logResponse(present, tracks, getLan, getLanDoc, getTypeValue,
-                        getAiTypeValue, getAiStatusValue, getSubtitleUrl);
-            } catch (Throwable throwable) {
-                module.error("AI subtitle DmView response inspection failed", throwable);
-            }
-            return result;
-        });
-    }
-
-    private void logResponse(
-            boolean present,
-            List<?> tracks,
-            Method getLan,
-            Method getLanDoc,
-            Method getTypeValue,
-            Method getAiTypeValue,
-            Method getAiStatusValue,
-            Method getSubtitleUrl) throws Throwable {
-        int aiTracks = 0;
-        StringBuilder details = new StringBuilder();
-        int limit = Math.min(tracks.size(), 12);
-        for (int index = 0; index < limit; index++) {
-            Object track = tracks.get(index);
-            int type = ((Number) module.invoke(getTypeValue, track)).intValue();
-            if (type == 1) {
-                aiTracks++;
-            }
-            if (details.length() > 0) {
-                details.append("; ");
-            }
-            details.append("lan=").append(module.invoke(getLan, track))
-                    .append(",doc=").append(module.invoke(getLanDoc, track))
-                    .append(",type=").append(type)
-                    .append(",aiType=").append(module.invoke(getAiTypeValue, track))
-                    .append(",aiStatus=").append(module.invoke(getAiStatusValue, track))
-                    .append(",url=").append(sanitizeSubtitleUrl(
-                            String.valueOf(module.invoke(getSubtitleUrl, track))));
-        }
-        int sequence = responseLogCount.incrementAndGet();
-        module.info("AI subtitle DmView response: hasSubtitle=" + present
-                + " tracks=" + tracks.size()
-                + " aiTracks=" + aiTracks
-                + " sample=" + sequence
-                + " details=[" + details + "]");
     }
 
     private void logRequest(String source, String request) {
         int sequence = requestLogCount.incrementAndGet();
-        if (shouldSample(sequence, 20, 100)) {
+        if (HookApi.shouldSample(sequence, 20, 100)) {
             module.info("AI subtitle compatible identity enabled: source=" + source
                     + " targetVersion=" + SubtitleRequestIdentity.targetVersion()
                     + " request=" + request
@@ -223,67 +152,12 @@ public final class AiSubtitleHooks {
         }
     }
 
-    private boolean markReply(Object reply) {
-        synchronized (inspectedReplies) {
-            if (inspectedReplies.containsKey(reply)) {
-                return false;
-            }
-            inspectedReplies.put(reply, Boolean.TRUE);
-            return true;
-        }
-    }
-
-    private Object withScope(String source, ThrowingSupplier action) throws Throwable {
-        String previous = requestScope.get();
-        requestScope.set(source);
-        try {
-            return action.get();
-        } finally {
-            if (previous == null) {
-                requestScope.remove();
-            } else {
-                requestScope.set(previous);
-            }
-        }
-    }
-
     private static boolean isDmView(String value) {
         return value != null && value.contains(DM_VIEW_METHOD);
     }
 
-    private static String sanitizeSubtitleUrl(String rawUrl) {
-        if (rawUrl == null || rawUrl.isEmpty() || "null".equals(rawUrl)) {
-            return "";
-        }
-        try {
-            String normalized = rawUrl.startsWith("//") ? "https:" + rawUrl : rawUrl;
-            Uri uri = Uri.parse(normalized);
-            String host = uri.getHost();
-            String path = uri.getEncodedPath();
-            if (host == null) {
-                return path == null ? "<relative>" : path;
-            }
-            return host + (path == null ? "" : path);
-        } catch (Throwable ignored) {
-            return "<invalid-url>";
-        }
-    }
-
     private Context currentApplication() {
         return HostApplication.get();
-    }
-
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("AI subtitle hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("AI subtitle hook group unavailable: " + label, throwable);
-        }
-    }
-
-    private static boolean shouldSample(int sequence, int initialCount, int interval) {
-        return sequence <= initialCount || sequence % interval == 0;
     }
 
     private static final class DmViewRequestInspector {
@@ -324,13 +198,4 @@ public final class AiSubtitleHooks {
         SubtitleRequestIdentity.RewriteResult rewrite(byte[] source) throws Throwable;
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
-
-    @FunctionalInterface
-    private interface ThrowingSupplier {
-        Object get() throws Throwable;
-    }
 }

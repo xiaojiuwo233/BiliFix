@@ -229,7 +229,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
 
     private void installApplicationSettingsHook(ClassLoader classLoader) {
         initializeCurrentApplication("package-ready", true);
-        install("early settings initialization", () -> {
+        installGroup("early settings initialization", () -> {
             Class<?> applicationClass = load(classLoader, "tv.danmaku.bili.l");
             Method onCreate = declaredMethod(applicationClass, "onCreate");
             addHook("BiliApplication.onCreate settings", onCreate, chain -> {
@@ -474,15 +474,6 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         info("hook installed: " + label + " -> " + method);
     }
 
-    private void install(String label, ThrowingAction action) {
-        try {
-            action.run();
-            info("hook group ready: " + label);
-        } catch (Throwable throwable) {
-            error("hook group unavailable: " + label, throwable);
-        }
-    }
-
     @Override
     public void debug(String message) {
         writeLog(Log.DEBUG, message, null);
@@ -522,8 +513,4 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         }
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

@@ -49,8 +49,8 @@ final class SettingsUiHooks {
     }
 
     void install(ClassLoader classLoader) {
-        installGroup("BiliFix settings entry", () -> installEntryHook(classLoader));
-        installGroup("BiliFix settings page", () -> installPageHook(classLoader));
+        module.installGroup("BiliFix settings entry", () -> installEntryHook(classLoader));
+        module.installGroup("BiliFix settings page", () -> installPageHook(classLoader));
     }
 
     private void installEntryHook(ClassLoader classLoader) throws Throwable {
@@ -588,17 +588,4 @@ final class SettingsUiHooks {
         }
     }
 
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("hook group unavailable: " + label, throwable);
-        }
-    }
-
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

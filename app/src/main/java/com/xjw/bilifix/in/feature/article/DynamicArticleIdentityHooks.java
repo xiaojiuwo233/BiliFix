@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.Uri;
 
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.HookApi.ThrowingSupplier;
 import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.MossHookHub;
 
@@ -44,12 +45,9 @@ public final class DynamicArticleIdentityHooks {
     private final ThreadLocal<String> requestScope = new ThreadLocal<>();
     private final Map<Object, String> dynamicCallScopes =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private final Map<Object, Boolean> inspectedSpaceReplies =
-            Collections.synchronizedMap(new WeakHashMap<>());
     private final AtomicInteger requestLogCount = new AtomicInteger();
     private final AtomicInteger identityLogCount = new AtomicInteger();
     private final AtomicInteger followingRequestLogCount = new AtomicInteger();
-    private final AtomicInteger followingResponseLogCount = new AtomicInteger();
     private final AtomicInteger followingFailureLogCount = new AtomicInteger();
     private final AtomicInteger transportRepairLogCount = new AtomicInteger();
     private final AtomicInteger transportIdentityLogCount = new AtomicInteger();
@@ -62,14 +60,11 @@ public final class DynamicArticleIdentityHooks {
     }
 
     public void install() {
-        installGroup("dynamic read request identity", this::installMossIdentityHooks);
-        installGroup("following most-visited live entries",
+        module.installGroup("dynamic read request identity", this::installMossIdentityHooks);
+        module.installGroup("following most-visited live entries",
                 () -> new FollowingLiveEntriesHooks(module, classLoader, mossHub).install());
-        installGroup("following feed DynAll entry", this::installFollowingFeedEntryHook);
-        installGroup("following feed load scope", this::installFollowingFeedLoadScope);
-        installGroup("following feed response diagnostics",
-                this::installFollowingFeedDiagnostics);
-        installGroup("DynSpace response diagnostics", this::installSpaceDiagnostics);
+        module.installGroup("following feed DynAll entry", this::installFollowingFeedEntryHook);
+        module.installGroup("following feed load scope", this::installFollowingFeedLoadScope);
     }
 
     private void installFollowingFeedEntryHook() throws Throwable {
@@ -130,7 +125,7 @@ public final class DynamicArticleIdentityHooks {
             return action.get();
         }
         try {
-            return withScope(source, action);
+            return HookApi.withScope(requestScope, source, action);
         } catch (Throwable throwable) {
             if (logFailure && module.isVerboseLoggingEnabled()) {
                 try {
@@ -141,70 +136,6 @@ public final class DynamicArticleIdentityHooks {
             }
             throw throwable;
         }
-    }
-
-    private void installFollowingFeedDiagnostics() throws Throwable {
-        Class<?> modelClass = module.load(classLoader,
-                "com.bilibili.bplus.followinglist.home.synthesis.model."
-                        + "SynthesisTabLoadModel");
-        Class<?> replyClass = module.load(
-                classLoader, "com.bapis.bilibili.app.dynamic.v2.DynAllReply");
-        Class<?> dynamicListClass = module.load(
-                classLoader, "com.bapis.bilibili.app.dynamic.v2.DynamicList");
-        Method consumeResponse = module.declaredMethod(
-                modelClass, "S", replyClass, int.class);
-        Method getDynamicList = module.publicMethod(replyClass, "getDynamicList");
-        Method getListCount = module.publicMethod(dynamicListClass, "getListCount");
-        Method getHasMore = module.publicMethod(dynamicListClass, "getHasMore");
-        Method getHistoryOffset = module.publicMethod(
-                dynamicListClass, "getHistoryOffset");
-        Method getUpdateBaseline = module.publicMethod(
-                dynamicListClass, "getUpdateBaseline");
-
-        module.addHook("Dynamic article following response", consumeResponse, hookChain -> {
-            Object result = hookChain.proceed();
-            module.ensureFeatureSettings(currentApplication());
-            if (module.isDynamicArticleFixEnabled() && module.isVerboseLoggingEnabled()) {
-                try {
-                    Object reply = hookChain.getArg(0);
-                    int itemCount = -1;
-                    boolean hasMore = false;
-                    int historyOffsetLength = -1;
-                    int updateBaselineLength = -1;
-                    if (reply != null) {
-                        Object dynamicList = module.invoke(getDynamicList, reply);
-                        if (dynamicList != null) {
-                            Object count = module.invoke(getListCount, dynamicList);
-                            if (count instanceof Number) {
-                                itemCount = ((Number) count).intValue();
-                            }
-                            hasMore = Boolean.TRUE.equals(
-                                    module.invoke(getHasMore, dynamicList));
-                            historyOffsetLength = stringLength(
-                                    module.invoke(getHistoryOffset, dynamicList));
-                            updateBaselineLength = stringLength(
-                                    module.invoke(getUpdateBaseline, dynamicList));
-                        }
-                    }
-                    int sequence = followingResponseLogCount.incrementAndGet();
-                    if (shouldSample(sequence, 20, 100)) {
-                        module.debug("Dynamic article following response: items=" + itemCount
-                                + " page=" + hookChain.getArg(1)
-                                + " hasMore=" + hasMore
-                                + " historyOffsetLength=" + historyOffsetLength
-                                + " updateBaselineLength=" + updateBaselineLength
-                                + " targetVersion="
-                                + DynamicArticleRequestIdentity.targetVersion()
-                                + " fawkes=" + FAWKES_POLICY
-                                + " sample=" + sequence);
-                    }
-                } catch (Throwable throwable) {
-                    module.debug("Dynamic article following response diagnostics failed: "
-                            + throwable.getClass().getName());
-                }
-            }
-            return result;
-        });
     }
 
     private void installMossIdentityHooks() throws Throwable {
@@ -235,11 +166,11 @@ public final class DynamicArticleIdentityHooks {
                 }
                 String source = "Moss " + fullMethodName;
                 logTargetRequest(source);
-                return withScope(source, () -> next.proceed(args));
+                return HookApi.withScope(requestScope, source, () -> next.proceed(args));
             }
         });
         registerDynamicGrpcTransportScope();
-        installSubgroup("gRPC final header rewrite",
+        module.installGroup("gRPC final header rewrite",
                 () -> registerMossGrpcHeaderRewrites(identity));
         registerMossOkHttpScope();
     }
@@ -272,7 +203,7 @@ public final class DynamicArticleIdentityHooks {
                 if (!module.isDynamicArticleFixEnabled()) {
                     return next.proceed(args);
                 }
-                return withScope((String) token, () -> next.proceed(args));
+                return HookApi.withScope(requestScope, (String) token, () -> next.proceed(args));
             }
         });
     }
@@ -342,7 +273,7 @@ public final class DynamicArticleIdentityHooks {
         DynamicArticleRequestIdentity.RewriteResult rewritten =
                 rewrite.rewriter.rewrite((byte[]) current);
         if (rewritten.changed) {
-            if (shouldSample(transportRepairLogCount.incrementAndGet(), 10, 100)) {
+            if (HookApi.shouldSample(transportRepairLogCount.incrementAndGet(), 10, 100)) {
                 module.warn("Dynamic article transport header repaired: header="
                         + rewrite.headerName + " source=" + source
                         + " oldIdentity=" + rewritten.originalIdentity
@@ -353,7 +284,7 @@ public final class DynamicArticleIdentityHooks {
             return;
         }
         if (module.isVerboseLoggingEnabled()
-                && shouldSample(transportIdentityLogCount.incrementAndGet(), 20, 100)) {
+                && HookApi.shouldSample(transportIdentityLogCount.incrementAndGet(), 20, 100)) {
             module.debug("Dynamic article transport header preserved: header="
                     + rewrite.headerName + " source=" + source
                     + " identity=" + rewritten.rewrittenIdentity);
@@ -371,7 +302,7 @@ public final class DynamicArticleIdentityHooks {
                 DynamicArticleRequestIdentity.RewriteResult rewritten = rewriter.rewrite(bytes);
                 if (module.isVerboseLoggingEnabled()) {
                     int sequence = identityLogCount.incrementAndGet();
-                    if (shouldSample(sequence, 20, 100)) {
+                    if (HookApi.shouldSample(sequence, 20, 100)) {
                         module.debug(label
                                 + (rewritten.changed ? " rewritten" : " preserved")
                                 + ": source=" + source
@@ -406,42 +337,9 @@ public final class DynamicArticleIdentityHooks {
                 Uri uri = Uri.parse(url);
                 String source = "Moss-OkHttp " + uri.getEncodedPath();
                 logTargetRequest(source);
-                return withScope(source, () -> next.proceed(args));
+                return HookApi.withScope(requestScope, source, () -> next.proceed(args));
             }
         });
-    }
-
-    private void installSpaceDiagnostics() throws Throwable {
-        Class<?> replyClass = module.load(
-                classLoader, "com.bapis.bilibili.app.dynamic.v2.DynSpaceRsp");
-        Method getItems = module.publicMethod(replyClass, "getListOrBuilderList");
-
-        module.addHook("Dynamic article DynSpace response", getItems, hookChain -> {
-            Object result = hookChain.proceed();
-            module.ensureFeatureSettings(currentApplication());
-            Object reply = hookChain.getThisObject();
-            if (!module.isDynamicArticleFixEnabled() || !module.isVerboseLoggingEnabled()
-                    || reply == null || !markReply(reply)) {
-                return result;
-            }
-            int itemCount = result instanceof java.util.List
-                    ? ((java.util.List<?>) result).size() : -1;
-            module.debug("Dynamic article DynSpace response: items=" + itemCount
-                    + " targetVersion="
-                    + DynamicArticleRequestIdentity.targetVersion()
-                    + " fawkes=" + FAWKES_POLICY);
-            return result;
-        });
-    }
-
-    private boolean markReply(Object reply) {
-        synchronized (inspectedSpaceReplies) {
-            if (inspectedSpaceReplies.containsKey(reply)) {
-                return false;
-            }
-            inspectedSpaceReplies.put(reply, Boolean.TRUE);
-            return true;
-        }
     }
 
     private void logTargetRequest(String source) {
@@ -449,7 +347,7 @@ public final class DynamicArticleIdentityHooks {
             return;
         }
         int sequence = requestLogCount.incrementAndGet();
-        if (shouldSample(sequence, 20, 100)) {
+        if (HookApi.shouldSample(sequence, 20, 100)) {
             module.debug("Dynamic article compatible identity enabled: source=" + source
                     + " targetVersion="
                     + DynamicArticleRequestIdentity.targetVersion()
@@ -465,7 +363,7 @@ public final class DynamicArticleIdentityHooks {
             Method getOffset,
             Method getUpdateBaseline) throws Throwable {
         int sequence = followingRequestLogCount.incrementAndGet();
-        if (!shouldSample(sequence, 20, 100)) {
+        if (!HookApi.shouldSample(sequence, 20, 100)) {
             return;
         }
         module.debug("Dynamic article following request: page="
@@ -482,7 +380,7 @@ public final class DynamicArticleIdentityHooks {
 
     private void logFollowingFailure(String source, Throwable throwable) {
         int sequence = followingFailureLogCount.incrementAndGet();
-        if (!shouldSample(sequence, 20, 100)) {
+        if (!HookApi.shouldSample(sequence, 20, 100)) {
             return;
         }
         module.debug("Dynamic article following request failed: source=" + source
@@ -546,20 +444,6 @@ public final class DynamicArticleIdentityHooks {
                 ? singleLine : singleLine.substring(0, maxLength) + "...";
     }
 
-    private Object withScope(String source, ThrowingSupplier action) throws Throwable {
-        String previous = requestScope.get();
-        requestScope.set(source);
-        try {
-            return action.get();
-        } finally {
-            if (previous == null) {
-                requestScope.remove();
-            } else {
-                requestScope.set(previous);
-            }
-        }
-    }
-
     private static boolean isDynamicReadRpc(String value) {
         if (value == null) {
             return false;
@@ -584,30 +468,8 @@ public final class DynamicArticleIdentityHooks {
         return HostApplication.get();
     }
 
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("Dynamic article hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("Dynamic article hook group unavailable: " + label, throwable);
-        }
-    }
-
-    private void installSubgroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("Dynamic article Moss subgroup ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("Dynamic article Moss subgroup unavailable: " + label, throwable);
-        }
-    }
-
     private static Set<String> immutableSet(String... values) {
         return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(values)));
-    }
-
-    private static boolean shouldSample(int sequence, int initialCount, int interval) {
-        return sequence <= initialCount || sequence % interval == 0;
     }
 
     private static final class HeaderAccess {
@@ -641,13 +503,4 @@ public final class DynamicArticleIdentityHooks {
         DynamicArticleRequestIdentity.RewriteResult rewrite(byte[] source) throws Throwable;
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
-
-    @FunctionalInterface
-    private interface ThrowingSupplier {
-        Object get() throws Throwable;
-    }
 }

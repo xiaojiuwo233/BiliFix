@@ -27,7 +27,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -38,8 +37,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Materializes host images into a guarded cache and launches Android's share chooser. */
@@ -55,11 +56,13 @@ final class ImageShareManager {
     private final ClassLoader classLoader;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger fileSequence = new AtomicInteger();
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "BiliFix-SystemShare");
-        thread.setDaemon(true);
-        return thread;
-    });
+    // One worker that exits when idle; a few queued shares are plenty for user taps.
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(
+            1, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(4), runnable -> {
+                Thread thread = new Thread(runnable, "BiliFix-SystemShare");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     private final Map<String, File> reusableSourceFiles =
             new LinkedHashMap<>(16, 0.75f, true);
@@ -70,10 +73,11 @@ final class ImageShareManager {
     ImageShareManager(HookApi module, ClassLoader classLoader) {
         this.module = module;
         this.classLoader = classLoader;
+        executor.allowCoreThreadTimeOut(true);
     }
 
     void install() {
-        installGroup("system-share file provider", this::resolveFileProvider);
+        module.installGroup("system-share file provider", this::resolveFileProvider);
     }
 
     void startImageShare(
@@ -118,7 +122,7 @@ final class ImageShareManager {
                 + " preserveGif=" + preserveGif
                 + " fallback=" + (fallback != null)
                 + " captureMs=" + (SystemClock.elapsedRealtime() - queuedAt));
-        executor.execute(() -> {
+        Runnable task = () -> {
             File shareFile = null;
             String preparationPath = "none";
             try {
@@ -189,7 +193,16 @@ final class ImageShareManager {
                     }
                 }
             }
-        });
+        };
+        try {
+            executor.execute(task);
+        } catch (RejectedExecutionException rejected) {
+            module.warn("system share rejected: queue full label=" + label);
+            if (finalFallback != null) {
+                finalFallback.recycle();
+            }
+            showToast("系统分享请求过多，请稍后重试");
+        }
     }
 
     private MaterializedImage materializeSources(
@@ -364,7 +377,7 @@ final class ImageShareManager {
             try {
                 Method method = imageCacheLookup;
                 if (method != null) {
-                    Object value = invoke(method, null, source, smallCache);
+                    Object value = module.invoke(method, null, source, smallCache);
                     if (value instanceof File && isReadableImageCandidate((File) value)) {
                         return (File) value;
                     }
@@ -457,28 +470,28 @@ final class ImageShareManager {
         Object requestBuilder = requestBuilderClass.getConstructor().newInstance();
         Method setUrl = findMethod(requestBuilderClass, "p", String.class);
         Method buildRequest = findMethod(requestBuilderClass, "b");
-        invoke(setUrl, requestBuilder, source);
-        Object request = invoke(buildRequest, requestBuilder);
+        module.invoke(setUrl, requestBuilder, source);
+        Object request = module.invoke(buildRequest, requestBuilder);
         Method newCall = findCompatibleMethod(clientClass, "b", request.getClass());
-        Object call = invoke(newCall, client, request);
+        Object call = module.invoke(newCall, client, request);
         Method execute = findMethod(call.getClass(), "execute");
         Object response = null;
         File output = newShareFile(context, label, ".tmp");
         File completed = null;
         try {
-            response = invoke(execute, call);
+            response = module.invoke(execute, call);
             boolean successful = Boolean.TRUE.equals(
-                    invoke(findMethod(response.getClass(), "isSuccessful"), response));
+                    module.invoke(findMethod(response.getClass(), "isSuccessful"), response));
             if (!successful) {
                 module.warn("system share image download failed: label=" + label
                         + " status=non-success");
                 return null;
             }
-            Object body = invoke(findMethod(response.getClass(), "k"), response);
+            Object body = module.invoke(findMethod(response.getClass(), "k"), response);
             if (body == null) {
                 return null;
             }
-            InputStream input = (InputStream) invoke(findMethod(body.getClass(), "k"), body);
+            InputStream input = (InputStream) module.invoke(findMethod(body.getClass(), "k"), body);
             try (InputStream in = input;
                  OutputStream out = new FileOutputStream(output)) {
                 copyLimited(in, out, MAX_SHARE_BYTES);
@@ -678,7 +691,7 @@ final class ImageShareManager {
             resolveFileProvider();
             method = fileProviderGetUri;
         }
-        return (Uri) invoke(method, null, context, FILE_PROVIDER_AUTHORITY, file);
+        return (Uri) module.invoke(method, null, context, FILE_PROVIDER_AUTHORITY, file);
     }
 
     private void resolveFileProvider() throws Throwable {
@@ -767,7 +780,7 @@ final class ImageShareManager {
                 && file.length() <= MAX_SHARE_BYTES;
     }
 
-    private static void closeQuietly(Object value) {
+    private void closeQuietly(Object value) {
         if (value == null) {
             return;
         }
@@ -777,7 +790,7 @@ final class ImageShareManager {
                 return;
             }
             Method close = findMethod(value.getClass(), "close");
-            invoke(close, value);
+            module.invoke(close, value);
         } catch (Throwable ignored) {
             // Best-effort close for host OkHttp response/body objects.
         }
@@ -850,16 +863,6 @@ final class ImageShareManager {
                 + "(" + argumentType.getName() + ")");
     }
 
-    private static Object invoke(Method method, Object receiver, Object... args)
-            throws Throwable {
-        try {
-            return method.invoke(receiver, args);
-        } catch (InvocationTargetException exception) {
-            Throwable cause = exception.getCause();
-            throw cause == null ? exception : cause;
-        }
-    }
-
 
     private Context currentApplication() {
         return HostApplication.get();
@@ -875,17 +878,4 @@ final class ImageShareManager {
         }
     }
 
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("system-share hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("system-share hook group unavailable: " + label, throwable);
-        }
-    }
-
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

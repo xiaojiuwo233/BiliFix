@@ -64,7 +64,7 @@ final class ArticleImagePreview {
     }
 
     void install(ClassLoader classLoader) {
-        install("native column image viewer", () -> {
+        module.installGroup("native column image viewer", () -> {
             Class<?> imageDataClass = load(classLoader,
                     "com.bilibili.moduleservice.base.ImageData");
             Class<?> imageViewerClass = load(classLoader,
@@ -471,15 +471,6 @@ final class ArticleImagePreview {
         module.error(message, throwable);
     }
 
-    private void install(String label, ThrowingAction action) {
-        try {
-            action.run();
-            info("hook group ready: " + label);
-        } catch (Throwable throwable) {
-            error("hook group unavailable: " + label, throwable);
-        }
-    }
-
     private static String safeSchema(String schema) {
         if (schema == null) {
             return "null";
@@ -548,8 +539,4 @@ final class ArticleImagePreview {
         boolean isTrustedArticleUrl(String url);
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

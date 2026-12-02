@@ -4,6 +4,9 @@ import android.content.Context;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -78,4 +81,56 @@ public interface HookApi {
     void warn(String message);
 
     void error(String message, Throwable throwable);
+
+    /** Installs one independent hook group; a failure is logged and leaves other groups alone. */
+    default void installGroup(String label, ThrowingAction action) {
+        try {
+            action.run();
+            info("hook group ready: " + label);
+        } catch (Throwable throwable) {
+            error("hook group unavailable: " + label, throwable);
+        }
+    }
+
+    /** Admits the first {@code initialCount} events, then every {@code interval}-th one. */
+    static boolean shouldSample(int sequence, int initialCount, int interval) {
+        return sequence <= initialCount || sequence % interval == 0;
+    }
+
+    /** Runs {@code action} with {@code scope} set to {@code value}, restoring the outer value. */
+    static <T> Object withScope(ThreadLocal<T> scope, T value, ThrowingSupplier action)
+            throws Throwable {
+        T previous = scope.get();
+        scope.set(value);
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                scope.remove();
+            } else {
+                scope.set(previous);
+            }
+        }
+    }
+
+    /** Synchronized access-ordered map that evicts its eldest entry past {@code maxEntries}. */
+    static <K, V> Map<K, V> boundedMap(int maxEntries) {
+        return Collections.synchronizedMap(
+                new LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                        return size() > maxEntries;
+                    }
+                });
+    }
+
+    @FunctionalInterface
+    interface ThrowingAction {
+        void run() throws Throwable;
+    }
+
+    @FunctionalInterface
+    interface ThrowingSupplier {
+        Object get() throws Throwable;
+    }
 }

@@ -217,6 +217,20 @@ public final class MossHookHub {
         Class<?> factoryClass = module.load(classLoader, METADATA_FACTORY_CLASS);
         List<FactoryRewriter> rewriters = factoryRewriters.get(factory);
         Method method = module.declaredMethod(factoryClass, factory.methodName);
+        if (factory == Factory.FAWKES) {
+            // if1.a.i (11 code units) sits under short callers ART can inline whole: rf1.a.d
+            // (10) below the gRPC start, and if1.a.b (11) in dg1.a.intercept. The metadata and
+            // device factories n/k (80/141) are too large to be inlined.
+            PartClasses fawkes = requirePart(PART_FAWKES);
+            deoptimizeFawkesStart();
+            module.deoptimizeFeatureMethod(module.declaredMethod(
+                    module.load(classLoader, fawkes.grpcInterceptor), fawkes.populateMethod,
+                    module.load(classLoader, GRPC_HEADERS_CLASS)));
+            module.deoptimizeFeatureMethod(module.declaredMethod(factoryClass, "b"));
+            module.deoptimizeFeatureMethod(module.declaredMethod(
+                    module.load(classLoader, fawkes.okHttpInterceptor), "intercept",
+                    module.load(classLoader, OKHTTP_CHAIN_CLASS)));
+        }
         module.addHook("Moss shared " + factory.label + " factory", method, chain -> {
             Object result = chain.proceed();
             if (!(result instanceof byte[])) {
@@ -252,7 +266,6 @@ public final class MossHookHub {
         Method startCall = module.declaredMethod(
                 callClass, "e", responseListenerClass, headersClass);
         resolveDescriptorName(descriptorClass);
-        module.deoptimizeFeatureMethod(startCall);
         List<GrpcCallObserver> observers = grpcCallObservers.get(part);
 
         module.addHook("Moss shared gRPC " + part + " call registration", createCall, chain -> {
@@ -302,7 +315,10 @@ public final class MossHookHub {
         Class<?> interceptorClass = module.load(classLoader, classes.grpcInterceptor);
         Method populate = module.declaredMethod(
                 interceptorClass, classes.populateMethod, headersClass);
-        module.deoptimizeFeatureMethod(populate);
+        if (PART_FAWKES.equals(part)) {
+            // rf1.a.d is 10 code units; of1.a.c (81) is too large to be inlined.
+            deoptimizeFawkesStart();
+        }
         List<HeaderPopulateListener> listeners = headerPopulateListeners.get(part);
 
         module.addHook("Moss shared gRPC " + part + " header populate", populate, chain -> {
@@ -324,6 +340,21 @@ public final class MossHookHub {
         });
     }
 
+    /**
+     * The Fawkes call's start rf1.a$a.e (16 code units) reaches rf1.a.d through the synthetic
+     * accessor rf1.a.b (4), so ART can inline both into e; JADX hides the accessor.
+     */
+    private void deoptimizeFawkesStart() throws Throwable {
+        PartClasses fawkes = requirePart(PART_FAWKES);
+        Class<?> interceptorClass = module.load(classLoader, fawkes.grpcInterceptor);
+        Class<?> headersClass = module.load(classLoader, GRPC_HEADERS_CLASS);
+        module.deoptimizeFeatureMethod(module.declaredMethod(
+                module.load(classLoader, fawkes.grpcCall), "e",
+                module.load(classLoader, "io.grpc.e$a"), headersClass));
+        module.deoptimizeFeatureMethod(module.declaredMethod(
+                interceptorClass, "b", interceptorClass, headersClass));
+    }
+
     private void installOkHttpHooks(String part) throws Throwable {
         PartClasses classes = requirePart(part);
         Class<?> interceptorClass = module.load(classLoader, classes.okHttpInterceptor);
@@ -332,7 +363,6 @@ public final class MossHookHub {
         Method intercept = module.declaredMethod(interceptorClass, "intercept", chainClass);
         Method getRequest = module.declaredMethod(chainClass, "request");
         Method getUrl = module.declaredMethod(requestClass, "l");
-        module.deoptimizeFeatureMethod(intercept);
         List<OkHttpScope> scopes = okHttpScopes.get(part);
 
         module.addHook("Moss shared OkHttp " + part + " intercept", intercept, chain -> {
@@ -395,21 +425,10 @@ public final class MossHookHub {
         return count;
     }
 
-    private void installGroup(String label, ThrowingAction action) {
-        if (installedGroups.contains(label)) {
-            return;
-        }
-        installedGroups.add(label);
-        try {
-            action.run();
-            module.info("Moss shared hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("Moss shared hook group unavailable: " + label, throwable);
+    private void installGroup(String label, HookApi.ThrowingAction action) {
+        if (installedGroups.add(label)) {
+            module.installGroup("Moss shared " + label, action);
         }
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

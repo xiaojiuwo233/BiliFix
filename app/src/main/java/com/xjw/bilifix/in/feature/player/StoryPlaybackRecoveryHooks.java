@@ -18,10 +18,10 @@ import java.util.WeakHashMap;
  * Recovers Story videos whose IJK items died with the {@code :ijkservice} process.
  *
  * <p>Items registered when the service disconnects are remembered; until then the other hooks
- * stop at an empty-set check. A preload holding such an item is dropped so the host resolves
- * the video again, and a selected video the host gave up on is restored through its own
- * {@code H4()}, because the host reconnects only once per player core. Disconnects that happen
- * while the switch is off go unnoticed.</p>
+ * stop at an empty-set check. A preload holding such an item is dropped, or failed when it is
+ * delivered later, so the host resolves the video again, and a selected video the host gave up
+ * on is restored through its own {@code H4()}, because the host reconnects only once per player
+ * core. Disconnects that happen while the switch is off go unnoticed.</p>
  */
 public final class StoryPlaybackRecoveryHooks {
     private static final String IJK = "tv.danmaku.ijk.media.player.";
@@ -32,7 +32,9 @@ public final class StoryPlaybackRecoveryHooks {
     private static final int PREPARED = 3;
     private static final int PLAYING = 4;
     private static final int PAUSED = 5;
-    /** A restore failing again this soon is left to the host, so a crashing stream cannot loop. */
+    /** {@code PlayableCache$a} state of a preload that failed, unrelated to the player states. */
+    private static final int PRELOAD_FAILED = 3;
+    /** A video failing again this soon after its restore is left to the host, so it cannot loop. */
     private static final long RETRY_INTERVAL_MS = 10_000L;
 
     private final HookApi module;
@@ -58,11 +60,13 @@ public final class StoryPlaybackRecoveryHooks {
     private final Method coreState;
     private final Method coreIsLive;
     private final Method coreRestore;
+    private final Field contextAdapter;
     private final Field contextItem;
     private final Field contextLastPosition;
     private final Method paramsStartPosition;
     // Main thread only.
     private WeakReference<Object> foregroundPager = new WeakReference<>(null);
+    private WeakReference<Object> restoredParams = new WeakReference<>(null);
     private long nextRestoreAt;
 
     public StoryPlaybackRecoveryHooks(HookApi module, ClassLoader classLoader)
@@ -89,6 +93,7 @@ public final class StoryPlaybackRecoveryHooks {
         coreIsLive = module.declaredMethod(core, "B9");
         coreRestore = module.declaredMethod(core, "H4");
         Class<?> context = load("ow3.w");
+        contextAdapter = module.declaredField(context, "a");
         contextItem = module.declaredField(context, "i");
         contextLastPosition = module.declaredField(context, "g");
         paramsStartPosition = module.declaredMethod(load("rw3.d"), "H", long.class);
@@ -105,6 +110,8 @@ public final class StoryPlaybackRecoveryHooks {
         Method findEntry = module.declaredMethod(cache, "n", String.class);
         Method evictEntry = module.declaredMethod(cache, "s", cacheEntry, boolean.class);
         Method entryAdapter = module.declaredMethod(cacheEntry, "j");
+        Method deliverEntry = module.declaredMethod(cacheEntry, "m", cacheEntry);
+        Method setEntryState = module.declaredMethod(cacheEntry, "s", int.class);
         Method selectVideo = module.declaredMethod(
                 load(STORY + "datasource.r"), "c0", int.class, boolean.class);
         Method pagerResumed = module.declaredMethod(load(STORY + "StoryPagerPlayer"), "r3");
@@ -154,8 +161,29 @@ public final class StoryPlaybackRecoveryHooks {
                 return entry;
             }
         });
-        // PlayableProvider.c0 calls the short PlayableCache.n lookup (20 code units).
+        // PlayableProvider.c0 calls the short PlayableCache.n lookup (20 code units); j0 also
+        // calls it but evicts whatever it finds itself.
         module.deoptimizeFeatureMethod(selectVideo);
+        // A preload still running at c0's lookup is handed over here, without another n().
+        module.addHook("fail disconnected Story preload deliveries", deliverEntry, chain -> {
+            if (module.isStoryPlaybackRecoveryEnabled() && !disconnectedItems.isEmpty()) {
+                try {
+                    Object entry = chain.getArg(0);
+                    if (isDisconnected(module.invoke(entryAdapter, entry))) {
+                        // The host's own failed state: the waiting selection evicts the entry
+                        // and resolves the video again.
+                        module.invoke(setEntryState, entry, PRELOAD_FAILED);
+                        if (module.isVerboseLoggingEnabled()) {
+                            module.debug("failed a late Story preload"
+                                    + " whose IJK item was disconnected");
+                        }
+                    }
+                } catch (Throwable failure) {
+                    logFailure(failure);
+                }
+            }
+            return chain.proceed();
+        });
         module.addHook("check Story video on resume", pagerResumed, chain -> {
             Object result = chain.proceed();
             if (module.isStoryPlaybackRecoveryEnabled()) {
@@ -208,17 +236,22 @@ public final class StoryPlaybackRecoveryHooks {
             Object params = coreItemParams.get(core);
             int restoreState = coreRestoreState.getInt(core);
             // H4() clears the restore state when it declines, so only call it when it restores.
-            if (context == null || params == null
+            // The failed adapter must be gone too: the host releases it in a posted r0() that
+            // takes whatever adapter is current then, which would be the restored one.
+            if (context == null || params == null || contextAdapter.get(context) != null
                     || restoreState < PREPARING || restoreState > PAUSED
                     || !isDisconnected(contextItem.get(context))
                     || (boolean) module.invoke(coreIsLive, core)
                     || !(boolean) module.invoke(handlerOwnsItem, playerHandler.get(player))) {
                 return;
             }
+            // H4() restores with the same item params and a new video replaces them, so they
+            // identify the video and another one is never held back.
             long now = SystemClock.elapsedRealtime();
-            if (now < nextRestoreAt) {
+            if (params == restoredParams.get() && now < nextRestoreAt) {
                 return;
             }
+            restoredParams = new WeakReference<>(params);
             nextRestoreAt = now + RETRY_INTERVAL_MS;
             // After prepare the host resumes only state 4: keep a pause made after the failure,
             // and let a video that was still loading with autoStart play once restored.
@@ -227,6 +260,8 @@ public final class StoryPlaybackRecoveryHooks {
             } else if (restoreState <= PREPARED && coreAutoStart.getBoolean(core)) {
                 coreRestoreState.setInt(core, PLAYING);
             }
+            // 0 also means unknown: IJK reports 0 once disconnected and the clock fallback restarts
+            // at 0 after each error, so keep the offset the params hold rather than rewind.
             long position = contextLastPosition.getLong(context);
             if (restoreState >= PLAYING && position > 0) {
                 module.invoke(paramsStartPosition, params, position);

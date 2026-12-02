@@ -19,7 +19,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -47,13 +46,12 @@ public final class CommentTranslationHooks {
     private final ClassLoader classLoader;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ThreadLocal<LongPressContext> pendingLongPress = new ThreadLocal<>();
-    private final ThreadLocal<BindingCapture> activeBindingCapture = new ThreadLocal<>();
     private final Map<Object, LongPressContext> injectedMenuItems =
             Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<Long, WeakReference<TextView>> boundViews =
-            boundedMap(MAX_BOUND_VIEW_ENTRIES);
-    private final Map<Long, Integer> serverSwitches = boundedMap(2048);
-    private final Map<Long, TranslationState> states = boundedMap(512);
+            HookApi.boundedMap(MAX_BOUND_VIEW_ENTRIES);
+    private final Map<Long, Integer> serverSwitches = HookApi.boundedMap(2048);
+    private final Map<Long, TranslationState> states = HookApi.boundedMap(512);
     private final AtomicInteger fallbackEligibilityLogs = new AtomicInteger();
     private final Object translationClientLock = new Object();
     // Bounded so that rapidly tapping "translate" across a comment list cannot spawn an
@@ -89,15 +87,15 @@ public final class CommentTranslationHooks {
     }
 
     public void install() {
-        installGroup("comment translation model", this::resolveModel);
+        module.installGroup("comment translation model", this::resolveModel);
         if (!modelResolved) {
             module.warn("comment translation disabled: required model methods unavailable");
             return;
         }
-        installGroup("comment translation server switch", this::installServerSwitchHooks);
-        installGroup("comment translation long-press context", this::installLongPressHooks);
-        installGroup("comment translation menu", this::installMenuHooks);
-        installGroup("comment translation view binding", this::installBindingHooks);
+        module.installGroup("comment translation server switch", this::installServerSwitchHooks);
+        module.installGroup("comment translation long-press context", this::installLongPressHooks);
+        module.installGroup("comment translation menu", this::installMenuHooks);
+        module.installGroup("comment translation view binding", this::installBindingHooks);
         module.info("comment translation Moss client deferred until first request");
     }
 
@@ -199,10 +197,10 @@ public final class CommentTranslationHooks {
             module.addHook("comment translation switch mapper " + method.getName(),
                     method, chain -> {
                         Object result = chain.proceed();
-                        module.ensureFeatureSettings(HostApplication.get());
                         if (!module.isAiCommentTranslationEnabled()) {
                             return result;
                         }
+                        module.ensureFeatureSettings(HostApplication.get());
                         try {
                             Object replyInfo = chain.getArg(0);
                             long rpid = ((Number) module.invoke(
@@ -261,7 +259,6 @@ public final class CommentTranslationHooks {
             throw new NoSuchMethodException("CommentHolderHelper.f(..., CommentItem, ...)");
         }
         showMenu.setAccessible(true);
-        boolean deoptimized = module.deoptimizeFeatureMethod(showMenu);
         Method target = showMenu;
         module.addHook("comment translation common menu source", target, chain -> {
             Context menuContext = (Context) chain.getArg(0);
@@ -286,8 +283,7 @@ public final class CommentTranslationHooks {
                     + " viewBound=" + (boundView != null));
             return withPendingContext(context, chain::proceed);
         });
-        module.info("comment translation common menu source ready: deoptimized="
-                + deoptimized + " method=" + showMenu);
+        module.info("comment translation common menu source ready: method=" + showMenu);
     }
 
     private void installLongPressHook(String className) throws Throwable {
@@ -436,47 +432,20 @@ public final class CommentTranslationHooks {
     }
 
     private void installBindingHooks() throws Throwable {
-        installOriginalTextCaptureHook("legacy", legacySetText);
-        installOriginalTextCaptureHook("next", nextSetText);
+        // n3/o3 keep the rendered comment in the view's fullText field ("m"), so the bind hook
+        // reads it afterwards instead of hooking the setters, which would also force the large
+        // bind methods into the interpreter.
         installBindingHook(
                 "com.bilibili.app.comment3.ui.holder.handle.CommentContentRichTextHandler",
-                "xi.m");
+                "xi.m", module.declaredField(legacySetText.getDeclaringClass(), "m"));
         installBindingHook(
                 "com.bilibili.app.comment3.ui.nextholder.handle."
                         + "CommentNextContentRichTextHandler",
-                "xi.c0");
-    }
-
-    private void installOriginalTextCaptureHook(String label, Method setter)
-            throws Throwable {
-        module.addHook("comment translation original text capture " + label,
-                setter, chain -> {
-                    BindingCapture capture = activeBindingCapture.get();
-                    if (capture != null && chain.getThisObject() == capture.view) {
-                        Object value = chain.getArg(0);
-                        if (value instanceof CharSequence) {
-                            capture.originalRendered = originalOrRaw(
-                                    (CharSequence) value, capture.rawText);
-                            capture.setterCaptured = true;
-                            // Guarded at the call site: this sits on setText, which runs even
-                            // more often than the row binding itself.
-                            if (module.isVerboseLoggingEnabled()) {
-                                module.debug("comment original text captured: rpid="
-                                        + capture.rpid
-                                        + " view=" + viewIdentity(capture.view)
-                                        + " text=" + textFingerprint(
-                                                capture.originalRendered)
-                                        + " setter=" + label);
-                            }
-                        }
-                    }
-                    return chain.proceed();
-                });
-        module.info("comment translation original text capture ready: setter=" + setter);
+                "xi.c0", module.declaredField(nextSetText.getDeclaringClass(), "m"));
     }
 
     private void installBindingHook(
-            String handlerName, String bindingName) throws Throwable {
+            String handlerName, String bindingName, Field fullText) throws Throwable {
         Class<?> handlerClass = module.load(classLoader, handlerName);
         Class<?> bindingClass = module.load(classLoader, bindingName);
         Field textField = findUniqueTextViewField(bindingClass);
@@ -494,13 +463,12 @@ public final class CommentTranslationHooks {
             throw new NoSuchMethodException(handlerName + ".r(..., " + bindingName + ")");
         }
         bind.setAccessible(true);
-        boolean deoptimized = module.deoptimizeFeatureMethod(bind);
         module.addHook("comment translation bind " + handlerClass.getSimpleName(),
                 bind, chain -> {
-                    module.ensureFeatureSettings(HostApplication.get());
                     if (!module.isAiCommentTranslationEnabled()) {
                         return chain.proceed();
                     }
+                    module.ensureFeatureSettings(HostApplication.get());
                     Object commentItem = chain.getArg(0);
                     TextView textView;
                     long rpid;
@@ -522,21 +490,12 @@ public final class CommentTranslationHooks {
                         return chain.proceed();
                     }
 
-                    BindingCapture outerCapture = activeBindingCapture.get();
-                    BindingCapture capture = new BindingCapture(rpid, textView, rawText);
-                    activeBindingCapture.set(capture);
-                    Object result;
+                    Object result = chain.proceed();
                     try {
-                        result = chain.proceed();
-                    } finally {
-                        if (outerCapture == null) {
-                            activeBindingCapture.remove();
-                        } else {
-                            activeBindingCapture.set(outerCapture);
-                        }
-                    }
-
-                    try {
+                        // Opus comments hide the text view and skip n3/o3, leaving a stale
+                        // fullText from the recycled row; they fall back to the raw text.
+                        Object rendered = textView.getVisibility() == View.VISIBLE
+                                ? fullText.get(textView) : null;
                         boolean restoreTranslation = previous != null
                                 && previous.rpid == rpid
                                 && previous.showingTranslation;
@@ -546,8 +505,8 @@ public final class CommentTranslationHooks {
                             state = states.get(rpid);
                         }
                         String translatedText = state == null ? null : state.translatedText;
-                        CharSequence original = originalOrRaw(
-                                capture.originalRendered, rawText);
+                        CharSequence original = originalOrRaw(rendered instanceof CharSequence
+                                ? (CharSequence) rendered : null, rawText);
                         ViewDisplayState displayState = new ViewDisplayState(rpid, original);
                         displayState.showingTranslation = restoreTranslation
                                 && translatedText != null
@@ -562,7 +521,7 @@ public final class CommentTranslationHooks {
                                     + (previous == null ? "none" : previous.rpid)
                                     + " original=" + textFingerprint(original)
                                     + " source="
-                                    + (capture.setterCaptured ? "setter" : "raw"));
+                                    + (rendered instanceof CharSequence ? "view" : "raw"));
                         }
                         if (module.isAiCommentTranslationEnabled()
                                 && displayState.showingTranslation) {
@@ -577,8 +536,7 @@ public final class CommentTranslationHooks {
                     return result;
                 });
         module.info("comment translation binding ready: handler="
-                + handlerClass.getSimpleName() + " field=" + textField
-                + " deoptimized=" + deoptimized);
+                + handlerClass.getSimpleName() + " field=" + textField);
     }
 
     private LongPressContext createLongPressContext(
@@ -975,16 +933,6 @@ public final class CommentTranslationHooks {
         }
     }
 
-    private static <K, V> Map<K, V> boundedMap(int maxEntries) {
-        return Collections.synchronizedMap(
-                new LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true) {
-                    @Override
-                    protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
-                        return size() > maxEntries;
-                    }
-                });
-    }
-
     private static boolean looksLikeForeignLanguage(String text) {
         if (text == null || text.trim().length() < 2) {
             return false;
@@ -1020,15 +968,6 @@ public final class CommentTranslationHooks {
         return value.length() <= 80 ? value : value.substring(0, 80) + "...";
     }
 
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("hook group unavailable: " + label, throwable);
-        }
-    }
-
     private static final class TranslationState {
         final AtomicBoolean loading = new AtomicBoolean();
         volatile String translatedText;
@@ -1042,20 +981,6 @@ public final class CommentTranslationHooks {
         ViewDisplayState(long rpid, CharSequence originalRendered) {
             this.rpid = rpid;
             this.originalRendered = originalRendered;
-        }
-    }
-
-    private static final class BindingCapture {
-        final long rpid;
-        final TextView view;
-        final String rawText;
-        CharSequence originalRendered;
-        boolean setterCaptured;
-
-        BindingCapture(long rpid, TextView view, String rawText) {
-            this.rpid = rpid;
-            this.view = view;
-            this.rawText = rawText;
         }
     }
 
@@ -1098,8 +1023,4 @@ public final class CommentTranslationHooks {
         Object run() throws Throwable;
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

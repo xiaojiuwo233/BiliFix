@@ -11,7 +11,6 @@ import com.xjw.bilifix.in.core.RestHookHub;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Collections;
@@ -46,11 +45,11 @@ public final class CompatFeatureHooks {
     }
 
     public void install() {
-        installGroup("targeted Web main-process route", this::installWebRouteHook);
-        installGroup("relation URL builders", this::installRelationBuilderHooks);
-        installGroup("MWeb relation and wallet bridge", this::installMWebHooks);
-        installGroup("targeted relation and wallet WebView", this::installWebViewHooks);
-        installGroup("region endpoint", this::installRegionHook);
+        module.installGroup("targeted Web main-process route", this::installWebRouteHook);
+        module.installGroup("relation URL builders", this::installRelationBuilderHooks);
+        module.installGroup("MWeb relation and wallet bridge", this::installMWebHooks);
+        module.installGroup("targeted relation and wallet WebView", this::installWebViewHooks);
+        module.installGroup("region endpoint", this::installRegionHook);
         resolveCookieSync();
     }
 
@@ -83,8 +82,8 @@ public final class CompatFeatureHooks {
             Object routerChain = hookChain.getArg(0);
             try {
                 module.ensureFeatureSettings(currentApplication());
-                Object originalRequest = invoke(chainGetRequest, routerChain);
-                Uri originalUri = (Uri) invoke(requestGetUri, originalRequest);
+                Object originalRequest = module.invoke(chainGetRequest, routerChain);
+                Uri originalUri = (Uri) module.invoke(requestGetUri, originalRequest);
                 TargetPage target = classify(originalUri);
                 if (!isEnabled(target)) {
                     return hookChain.proceed();
@@ -93,9 +92,9 @@ public final class CompatFeatureHooks {
                 Uri mainRoute = Uri.parse("bilibili://web/general/main");
                 Object builder = builderConstructor.newInstance(mainRoute);
                 Object urlCarrier = urlCarrierConstructor.newInstance(originalUri);
-                invoke(builderAttachExtras, builder, urlCarrier);
-                Object replacementRequest = invoke(builderBuild, builder);
-                Object response = invoke(chainForward, routerChain, replacementRequest);
+                module.invoke(builderAttachExtras, builder, urlCarrier);
+                Object replacementRequest = module.invoke(builderBuild, builder);
+                Object response = module.invoke(chainForward, routerChain, replacementRequest);
                 module.info("compat Web route forced to main process: target=" + target
                         + " host=" + safeHost(originalUri) + " path=" + safePath(originalUri));
                 return response;
@@ -213,6 +212,9 @@ public final class CompatFeatureHooks {
                     return hookChain.proceed();
                 }
                 TargetPage target = classify(uri);
+                if (target == TargetPage.NONE) {
+                    return hookChain.proceed();
+                }
                 Context context = contextFromWebView(hookChain.getThisObject());
                 module.ensureFeatureSettings(context);
                 if (!isEnabled(target)) {
@@ -269,9 +271,9 @@ public final class CompatFeatureHooks {
                         Uri fixed = original.buildUpon().encodedPath(NEW_REGION_PATH).build();
                         Object request = args != null && args.length > 0
                                 ? args[0] : chain.getArg(0);
-                        Object builder = invoke(newBuilder, request);
-                        urlField.set(builder, invoke(parseUrl, null, fixed.toString()));
-                        Object repaired = invoke(build, builder);
+                        Object builder = module.invoke(newBuilder, request);
+                        urlField.set(builder, module.invoke(parseUrl, null, fixed.toString()));
+                        Object repaired = module.invoke(build, builder);
                         module.info("region endpoint repaired: " + OLD_REGION_PATH
                                 + " -> " + NEW_REGION_PATH);
                         return next.proceed(new Object[]{repaired});
@@ -309,7 +311,7 @@ public final class CompatFeatureHooks {
                 getSettings = findMethod(webView.getClass(), "getIBiliWebSettings");
                 webViewGetSettings = getSettings;
             }
-            Object settings = invoke(getSettings, webView);
+            Object settings = module.invoke(getSettings, webView);
             if (settings == null) {
                 return;
             }
@@ -322,10 +324,10 @@ public final class CompatFeatureHooks {
                 settingsGetUserAgent = getUserAgent;
                 settingsSetUserAgent = setUserAgent;
             }
-            Object value = invoke(getUserAgent, settings);
+            Object value = module.invoke(getUserAgent, settings);
             String userAgent = value == null ? "" : String.valueOf(value);
             if (userAgent.contains("mobi_app/android_i")) {
-                invoke(setUserAgent, settings,
+                module.invoke(setUserAgent, settings,
                         userAgent.replace("mobi_app/android_i", "mobi_app/android"));
                 module.info("target WebView UA repaired: target=" + target
                         + " android_i=false");
@@ -359,7 +361,7 @@ public final class CompatFeatureHooks {
             appContext = context;
         }
         try {
-            invoke(method, null, appContext);
+            module.invoke(method, null, appContext);
             module.debug("host account Cookie synchronized: source=" + source);
         } catch (Throwable throwable) {
             module.error("host account Cookie sync failed: source=" + source, throwable);
@@ -398,7 +400,7 @@ public final class CompatFeatureHooks {
     private Context contextFromWebView(Object webView) {
         try {
             Method getContext = findMethod(webView.getClass(), "getContext");
-            Object context = invoke(getContext, webView);
+            Object context = module.invoke(getContext, webView);
             return context instanceof Context ? (Context) context : null;
         } catch (Throwable ignored) {
             return null;
@@ -469,33 +471,10 @@ public final class CompatFeatureHooks {
         throw new NoSuchMethodException(owner.getName() + "." + name);
     }
 
-    private static Object invoke(Method method, Object receiver, Object... args)
-            throws Throwable {
-        try {
-            return method.invoke(receiver, args);
-        } catch (InvocationTargetException exception) {
-            Throwable cause = exception.getCause();
-            throw cause == null ? exception : cause;
-        }
-    }
-
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("compat hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("compat hook group unavailable: " + label, throwable);
-        }
-    }
-
     private enum TargetPage {
         NONE,
         RELATION,
         WALLET
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

@@ -4,8 +4,6 @@ import static com.xjw.bilifix.in.core.ModuleConstants.TARGET_PACKAGE;
 
 import android.app.Dialog;
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.Window;
@@ -17,7 +15,6 @@ import com.xjw.bilifix.in.core.HostApplication;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -33,10 +30,8 @@ public final class SystemShareHooks {
 
     private final HookApi module;
     private final ClassLoader classLoader;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ImageShareManager imageShareManager;
     private final AtomicBoolean deferredCommentHooksStarted = new AtomicBoolean();
-    private final AtomicBoolean deferredImageCacheStarted = new AtomicBoolean();
     private final Map<Object, WeakReference<Object>> posterDialogs =
             Collections.synchronizedMap(new WeakHashMap<>());
     private volatile WeakReference<View> lastDynamicImage = new WeakReference<>(null);
@@ -51,9 +46,9 @@ public final class SystemShareHooks {
     }
 
     public void install() {
-        installGroup("system-share menu item", this::resolveMenuItem);
-        installGroup("poster system share", this::installPosterHooks);
-        installGroup("dynamic image system share", this::installDynamicImageHooks);
+        module.installGroup("system-share menu item", this::resolveMenuItem);
+        module.installGroup("poster system share", this::installPosterHooks);
+        module.installGroup("dynamic image system share", this::installDynamicImageHooks);
         imageShareManager.install();
     }
 
@@ -61,28 +56,18 @@ public final class SystemShareHooks {
         if (!deferredCommentHooksStarted.compareAndSet(false, true)) {
             return;
         }
+        // Off the main thread and after startup settles: these load comment3 classes.
         Thread installer = new Thread(
                 () -> {
                     SystemClock.sleep(500L);
-                    installGroup("deferred comment image system share",
+                    module.installGroup("deferred comment image system share",
                             this::installCommentImageHooks);
+                    imageShareManager.resolveImageCacheHelpers();
                 },
-                "BiliFix-DeferredCommentHooks");
+                "BiliFix-DeferredShare");
         installer.setDaemon(true);
         installer.start();
         module.info("deferred comment image hook installation started");
-
-        if (deferredImageCacheStarted.compareAndSet(false, true)) {
-            Thread cacheResolver = new Thread(
-                    () -> {
-                        SystemClock.sleep(500L);
-                        imageShareManager.resolveImageCacheHelpers();
-                    },
-                    "BiliFix-DeferredImageCache");
-            cacheResolver.setDaemon(true);
-            cacheResolver.start();
-            module.info("deferred image cache helper resolution started");
-        }
     }
 
     private void resolveMenuItem() throws Throwable {
@@ -133,7 +118,7 @@ public final class SystemShareHooks {
                 Object param = posterParam.get(dialog);
                 String scene = null;
                 if (param != null) {
-                    Object value = invoke(findMethod(param.getClass(), "getScene"), param);
+                    Object value = module.invoke(findMethod(param.getClass(), "getScene"), param);
                     scene = value == null ? null : String.valueOf(value);
                 }
                 View container = findDialogView(dialog, "poster_share_menu");
@@ -167,20 +152,20 @@ public final class SystemShareHooks {
                 for (Object item : originalItems) {
                     if (item != null
                             && SYSTEM_SHARE_ID.equals(String.valueOf(
-                            invoke(getPosterChannel, item)))) {
+                            module.invoke(getPosterChannel, item)))) {
                         return hookChain.proceed();
                     }
                 }
                 String type = "vertical";
                 if (!originalItems.isEmpty() && originalItems.get(0) != null) {
-                    Object value = invoke(getPosterItemType, originalItems.get(0));
+                    Object value = module.invoke(getPosterItemType, originalItems.get(0));
                     if (value != null && !String.valueOf(value).isEmpty()) {
                         type = String.valueOf(value);
                     }
                 }
                 Context context = ((View) container).getContext();
                 Object systemItem = posterItemConstructor.newInstance(context, type);
-                invoke(bindPosterItem, systemItem, "系统分享", "", SYSTEM_SHARE_ID);
+                module.invoke(bindPosterItem, systemItem, "系统分享", "", SYSTEM_SHARE_ID);
                 Object icon = posterIcon.get(systemItem);
                 if (icon instanceof ImageView) {
                     ((ImageView) icon).setImageResource(resolveShareIcon(context));
@@ -196,7 +181,7 @@ public final class SystemShareHooks {
                             }
                             return objectMethod(proxy, method, args, "BiliFixPosterShareListener");
                         });
-                invoke(setPosterListener, systemItem, listener);
+                module.invoke(setPosterListener, systemItem, listener);
                 List<Object> replacement = new ArrayList<>(originalItems);
                 replacement.add(systemItem);
                 Object[] args = hookChain.getArgs().toArray();
@@ -244,7 +229,7 @@ public final class SystemShareHooks {
                 if (containsSystemItem(original)) {
                     return hookChain.proceed();
                 }
-                Object activityObject = invoke(presenterActivity, hookChain.getThisObject());
+                Object activityObject = module.invoke(presenterActivity, hookChain.getThisObject());
                 Context context = activityObject instanceof Context
                         ? (Context) activityObject : currentApplication();
                 if (context == null) {
@@ -415,7 +400,7 @@ public final class SystemShareHooks {
             Object configuration = findField(core.getClass(), "G").get(core);
             if (configuration != null) {
                 String localPath = stringValue(
-                        invoke(findMethod(configuration.getClass(), "e"), configuration));
+                        module.invoke(findMethod(configuration.getClass(), "e"), configuration));
                 if (localPath != null && !localPath.isEmpty()) {
                     return new PosterSource("local-path", localPath);
                 }
@@ -432,7 +417,7 @@ public final class SystemShareHooks {
 
             if (configuration != null) {
                 String imageUrl = stringValue(
-                        invoke(findMethod(configuration.getClass(), "f"), configuration));
+                        module.invoke(findMethod(configuration.getClass(), "f"), configuration));
                 if (imageUrl != null && !imageUrl.isEmpty()) {
                     return new PosterSource("configured-url", imageUrl);
                 }
@@ -456,7 +441,7 @@ public final class SystemShareHooks {
             }
             for (String name : new String[]{"a", "d", "e", "g"}) {
                 try {
-                    Object value = invoke(findMethod(item.getClass(), name), item);
+                    Object value = module.invoke(findMethod(item.getClass(), name), item);
                     String source = value == null ? null : String.valueOf(value);
                     if (source != null && !source.isEmpty() && !sources.contains(source)) {
                         sources.add(source);
@@ -473,7 +458,7 @@ public final class SystemShareHooks {
     }
 
     private View findDialogView(Object dialogObject, String resourceName) throws Throwable {
-        Object dialogValue = invoke(findMethod(dialogObject.getClass(), "getDialog"),
+        Object dialogValue = module.invoke(findMethod(dialogObject.getClass(), "getDialog"),
                 dialogObject);
         if (!(dialogValue instanceof Dialog)) {
             return null;
@@ -491,7 +476,7 @@ public final class SystemShareHooks {
     private Context contextFromFragment(Object fragment) {
         if (fragment != null) {
             try {
-                Object activity = invoke(findMethod(fragment.getClass(), "getActivity"),
+                Object activity = module.invoke(findMethod(fragment.getClass(), "getActivity"),
                         fragment);
                 if (activity instanceof Context) {
                     return (Context) activity;
@@ -530,7 +515,7 @@ public final class SystemShareHooks {
                         resolveMenuItem();
                         method = menuItemGetId;
                     }
-                    if (expectedId.equals(String.valueOf(invoke(method, item)))) {
+                    if (expectedId.equals(String.valueOf(module.invoke(method, item)))) {
                         return true;
                     }
                 } catch (Throwable throwable) {
@@ -551,7 +536,7 @@ public final class SystemShareHooks {
                 resolveMenuItem();
                 method = menuItemGetId;
             }
-            return SYSTEM_SHARE_ID.equals(String.valueOf(invoke(method, item)));
+            return SYSTEM_SHARE_ID.equals(String.valueOf(module.invoke(method, item)));
         } catch (Throwable throwable) {
             module.debug("system-share item id read failed: " + throwable);
             return false;
@@ -623,27 +608,4 @@ public final class SystemShareHooks {
         throw new NoSuchMethodException(owner.getName() + "." + name);
     }
 
-    private static Object invoke(Method method, Object receiver, Object... args)
-            throws Throwable {
-        try {
-            return method.invoke(receiver, args);
-        } catch (InvocationTargetException exception) {
-            Throwable cause = exception.getCause();
-            throw cause == null ? exception : cause;
-        }
-    }
-
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("system-share hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("system-share hook group unavailable: " + label, throwable);
-        }
-    }
-
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
 }

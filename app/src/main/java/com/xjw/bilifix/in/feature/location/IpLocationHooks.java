@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.Uri;
 
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.HookApi.ThrowingSupplier;
 import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.RestHookHub;
@@ -117,13 +118,13 @@ public final class IpLocationHooks {
     /** Profile half: also carries the domestic space modules, so either switch installs it. */
     public void installProfile() {
         installRestIdentityOnce();
-        installGroup("profile response filter", this::installProfileResponseFilter);
+        module.installGroup("profile response filter", this::installProfileResponseFilter);
     }
 
     /** Comment half: deprecated, the host now receives comment locations natively. */
     public void installComment() {
         installRestIdentityOnce();
-        installGroup("Moss comment request identity", this::installMossIdentityHooks);
+        module.installGroup("Moss comment request identity", this::installMossIdentityHooks);
     }
 
     // One REST scope classifies both profile and comment requests, so whichever half is
@@ -133,7 +134,8 @@ public final class IpLocationHooks {
             return;
         }
         restIdentityInstalled = true;
-        installGroup("profile and REST comment request identity", this::installRestIdentityHooks);
+        module.installGroup("profile and REST comment request identity",
+                this::installRestIdentityHooks);
     }
 
     private boolean isMasqueradeEnabled(ScopeKind kind) {
@@ -247,7 +249,7 @@ public final class IpLocationHooks {
         registerProtoRewriter("IP location Moss Fawkes", MossHookHub.Factory.FAWKES, fawkes);
         if (resolvedAuth != null) {
             CommentAuthCoordinator auth = resolvedAuth;
-            installMossSubgroup("comment authentication repair",
+            module.installGroup("comment authentication repair",
                     () -> auth.install(metadataFactoryClass));
         }
 
@@ -273,11 +275,11 @@ public final class IpLocationHooks {
             }
         });
 
-        installMossSubgroup("gRPC final transport", this::registerMossGrpcTransportScopes);
-        installMossSubgroup("gRPC final header rewrite",
+        module.installGroup("gRPC final transport", this::registerMossGrpcTransportScopes);
+        module.installGroup("gRPC final header rewrite",
                 () -> registerMossGrpcHeaderRewrites(metadata, device, fawkes));
         registerMossOkHttpScopes();
-        installMossSubgroup("OkHttp encoded header fallback",
+        module.installGroup("OkHttp encoded header fallback",
                 () -> installEncodedMossHeaderHooks(
                         metadataFactoryClass, metadata, device, fawkes));
 
@@ -292,8 +294,8 @@ public final class IpLocationHooks {
                     }
                     return null;
                 }));
-        installMossSubgroup("gRPC outgoing header check", transport::installGrpc);
-        installMossSubgroup("OkHttp outgoing header check",
+        module.installGroup("gRPC outgoing header check", transport::installGrpc);
+        module.installGroup("OkHttp outgoing header check",
                 () -> transport.registerOkHttp(mossHub));
     }
 
@@ -353,7 +355,7 @@ public final class IpLocationHooks {
         if (rewritten.changed) {
             headers.binary(name, rewritten.bytes);
             int repairs = transportRepairLogCount.incrementAndGet();
-            if (shouldSample(repairs, 10, 100)) {
+            if (HookApi.shouldSample(repairs, 10, 100)) {
                 module.warn("IP location outgoing identity repaired: source=" + source
                         + " header=" + name + " oldIdentity=" + rewritten.originalIdentity
                         + " newIdentity=" + rewritten.rewrittenIdentity + " repair=" + repairs);
@@ -377,13 +379,13 @@ public final class IpLocationHooks {
         if (repaired) {
             // A factory may have been bypassed, or a later interceptor changed the value.
             // The mismatch alone does not identify why the earlier rewrite was lost.
-            if (shouldSample(transportRepairLogCount.incrementAndGet(), 10, 100)) {
+            if (HookApi.shouldSample(transportRepairLogCount.incrementAndGet(), 10, 100)) {
                 module.warn("IP location transport header repaired: header="
                         + rewrite.headerName + " source=" + scope.source
                         + " oldIdentity=" + rewritten.originalIdentity
                         + " newIdentity=" + rewritten.rewrittenIdentity);
             }
-        } else if (shouldSample(transportRewriteLogCount.incrementAndGet(), 10, 200)) {
+        } else if (HookApi.shouldSample(transportRewriteLogCount.incrementAndGet(), 10, 200)) {
             module.debug("IP location transport header already compatible: header="
                     + rewrite.headerName + " source=" + scope.source
                     + " identity=" + rewritten.rewrittenIdentity);
@@ -400,9 +402,12 @@ public final class IpLocationHooks {
         Method createEncodedMetadata = module.declaredMethod(metadataFactoryClass, "f");
         Method createEncodedDevice = module.declaredMethod(metadataFactoryClass, "c");
         Method createEncodedFawkes = module.declaredMethod(metadataFactoryClass, "b");
-        module.deoptimizeFeatureMethod(createEncodedMetadata);
-        module.deoptimizeFeatureMethod(createEncodedDevice);
-        module.deoptimizeFeatureMethod(createEncodedFawkes);
+        // The OkHttp interceptors call these short factories (11 code units) directly.
+        Class<?> chainClass = module.load(classLoader, "okhttp3.u$a");
+        module.deoptimizeFeatureMethod(module.declaredMethod(
+                module.load(classLoader, "cg1.a"), "intercept", chainClass));
+        module.deoptimizeFeatureMethod(module.declaredMethod(
+                module.load(classLoader, "dg1.a"), "intercept", chainClass));
 
         Class<?> codecOwnerClass = module.load(classLoader, "uh1.e");
         Field codecInstanceField;
@@ -443,7 +448,7 @@ public final class IpLocationHooks {
             }
             try {
                 ProtoRewriteResult rewritten = rewriter.rewrite(bytes);
-                if (shouldSample(logCount.incrementAndGet(), 30, 100)) {
+                if (HookApi.shouldSample(logCount.incrementAndGet(), 30, 100)) {
                     module.debug(label
                             + (rewritten.changed ? " rewritten" : " preserved")
                             + ": source=" + scope.source
@@ -478,7 +483,7 @@ public final class IpLocationHooks {
                 }
                 ProtoRewriteResult rewritten = rewriter.rewrite((byte[]) decoded);
                 if (!rewritten.changed) {
-                    if (shouldSample(logCount.incrementAndGet(), 30, 100)) {
+                    if (HookApi.shouldSample(logCount.incrementAndGet(), 30, 100)) {
                         module.debug(label + " preserved: source=" + scope.source
                                 + " identity=" + rewritten.rewrittenIdentity);
                     }
@@ -489,7 +494,7 @@ public final class IpLocationHooks {
                 if (!(encoded instanceof String)) {
                     throw new IllegalStateException("encode returned " + summarize(encoded));
                 }
-                if (shouldSample(logCount.incrementAndGet(), 30, 100)) {
+                if (HookApi.shouldSample(logCount.incrementAndGet(), 30, 100)) {
                     module.debug(label + " rewritten: source=" + scope.source
                             + " oldIdentity=" + rewritten.originalIdentity
                             + " newIdentity=" + rewritten.rewrittenIdentity
@@ -542,9 +547,9 @@ public final class IpLocationHooks {
     }
 
     private void registerMossOkHttpScopes() {
-        installMossSubgroup("OkHttp metadata/device final transport",
+        module.installGroup("OkHttp metadata/device final transport",
                 () -> registerMossOkHttpScope(MossHookHub.PART_IDENTITY));
-        installMossSubgroup("OkHttp Fawkes final transport",
+        module.installGroup("OkHttp Fawkes final transport",
                 () -> registerMossOkHttpScope(MossHookHub.PART_FAWKES));
     }
 
@@ -655,7 +660,7 @@ public final class IpLocationHooks {
             }
             int droppedTabs = filterDomesticTabs(tabs.get(space), tabParam);
             if ((cleared > 0 || droppedTabs > 0)
-                    && shouldSample(profileFilterLogCount.incrementAndGet(), 10, 200)) {
+                    && HookApi.shouldSample(profileFilterLogCount.incrementAndGet(), 10, 200)) {
                 module.debug("IP location profile modules removed: fields=" + cleared
                         + " tabs=" + droppedTabs + " keepLocation=" + keepLocation);
             }
@@ -747,17 +752,7 @@ public final class IpLocationHooks {
 
     private Object withScope(
             ScopeKind kind, String source, ThrowingSupplier action) throws Throwable {
-        RequestScope previous = requestScope.get();
-        requestScope.set(new RequestScope(kind, source));
-        try {
-            return action.get();
-        } finally {
-            if (previous == null) {
-                requestScope.remove();
-            } else {
-                requestScope.set(previous);
-            }
-        }
+        return HookApi.withScope(requestScope, new RequestScope(kind, source), action);
     }
 
     private String currentCommentSource() {
@@ -784,7 +779,7 @@ public final class IpLocationHooks {
 
     private void logTargetRequest(ScopeKind kind, String source) {
         int sequence = requestLogCount.incrementAndGet();
-        if (shouldSample(sequence, 30, 100)) {
+        if (HookApi.shouldSample(sequence, 30, 100)) {
             String identity = kind == ScopeKind.PROFILE_REST
                     ? profileIdentity() : commentIdentity(false);
             module.info("IP location compatible identity enabled: source=" + source
@@ -802,7 +797,7 @@ public final class IpLocationHooks {
 
     private void logFinalTransport(String transport, String source) {
         int sequence = transportLogCount.incrementAndGet();
-        if (shouldSample(sequence, 40, 100)) {
+        if (HookApi.shouldSample(sequence, 40, 100)) {
             module.info("IP location final Moss transport: transport=" + transport
                     + " source=" + source + " sample=" + sequence);
         }
@@ -810,24 +805,6 @@ public final class IpLocationHooks {
 
     private Context currentApplication() {
         return HostApplication.get();
-    }
-
-    private void installGroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("IP location hook group ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("IP location hook group unavailable: " + label, throwable);
-        }
-    }
-
-    private void installMossSubgroup(String label, ThrowingAction action) {
-        try {
-            action.run();
-            module.info("IP location Moss subgroup ready: " + label);
-        } catch (Throwable throwable) {
-            module.error("IP location Moss subgroup unavailable: " + label, throwable);
-        }
     }
 
     private static String summarize(Object value) {
@@ -839,10 +816,6 @@ public final class IpLocationHooks {
 
     private static Set<String> immutableSet(String... values) {
         return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(values)));
-    }
-
-    private static boolean shouldSample(int sequence, int initialCount, int interval) {
-        return sequence <= initialCount || sequence % interval == 0;
     }
 
     private static String profileIdentity() {
@@ -1078,13 +1051,4 @@ public final class IpLocationHooks {
         ProtoRewriteResult rewrite(byte[] source) throws Throwable;
     }
 
-    @FunctionalInterface
-    private interface ThrowingAction {
-        void run() throws Throwable;
-    }
-
-    @FunctionalInterface
-    private interface ThrowingSupplier {
-        Object get() throws Throwable;
-    }
 }
