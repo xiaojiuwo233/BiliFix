@@ -64,6 +64,8 @@ public final class SettingsManager {
             "bilifix_audio_video_sync_enabled";
     static final String KEY_STORY_PLAYBACK_RECOVERY_ENABLED =
             "bilifix_story_playback_recovery_enabled";
+    static final String KEY_PLAYBACK_ROUTE_SWITCH_ENABLED =
+            "bilifix_playback_route_switch_enabled";
     static final String KEY_VERBOSE_LOGGING_ENABLED =
             "bilifix_verbose_logging_enabled";
     static final String KEY_SETTINGS_ENTRY = "bilifix_settings_entry";
@@ -343,6 +345,10 @@ public final class SettingsManager {
         return state.storyPlaybackRecovery;
     }
 
+    public boolean isPlaybackRouteSwitchEnabled() {
+        return state.playbackRouteSwitch;
+    }
+
     public boolean isVerboseLoggingEnabled() {
         return state.verboseLogging;
     }
@@ -363,6 +369,7 @@ public final class SettingsManager {
         final boolean systemShare;
         final boolean audioVideoSync;
         final boolean storyPlaybackRecovery;
+        final boolean playbackRouteSwitch;
         final boolean verboseLogging;
 
         Snapshot(
@@ -380,6 +387,7 @@ public final class SettingsManager {
                 boolean systemShare,
                 boolean audioVideoSync,
                 boolean storyPlaybackRecovery,
+                boolean playbackRouteSwitch,
                 boolean verboseLogging) {
             this.articleFix = articleFix;
             this.dynamicArticleFix = dynamicArticleFix;
@@ -395,6 +403,7 @@ public final class SettingsManager {
             this.systemShare = systemShare;
             this.audioVideoSync = audioVideoSync;
             this.storyPlaybackRecovery = storyPlaybackRecovery;
+            this.playbackRouteSwitch = playbackRouteSwitch;
             this.verboseLogging = verboseLogging;
         }
 
@@ -404,7 +413,8 @@ public final class SettingsManager {
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
-                    DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED);
+                    DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
+                    DEFAULT_FEATURE_ENABLED);
         }
 
         static Snapshot fromPreferences(SharedPreferences preferences) {
@@ -438,6 +448,8 @@ public final class SettingsManager {
                     preferences.getBoolean(
                             KEY_STORY_PLAYBACK_RECOVERY_ENABLED, DEFAULT_FEATURE_ENABLED),
                     preferences.getBoolean(
+                            KEY_PLAYBACK_ROUTE_SWITCH_ENABLED, DEFAULT_FEATURE_ENABLED),
+                    preferences.getBoolean(
                             KEY_VERBOSE_LOGGING_ENABLED, DEFAULT_FEATURE_ENABLED));
         }
 
@@ -457,6 +469,7 @@ public final class SettingsManager {
                     valueOf(values, KEY_SYSTEM_SHARE_ENABLED),
                     valueOf(values, KEY_AUDIO_VIDEO_SYNC_ENABLED),
                     valueOf(values, KEY_STORY_PLAYBACK_RECOVERY_ENABLED),
+                    valueOf(values, KEY_PLAYBACK_ROUTE_SWITCH_ENABLED),
                     valueOf(values, KEY_VERBOSE_LOGGING_ENABLED));
         }
 
@@ -497,6 +510,8 @@ public final class SettingsManager {
                     intent.getBooleanExtra(
                             KEY_STORY_PLAYBACK_RECOVERY_ENABLED, fallback.storyPlaybackRecovery),
                     intent.getBooleanExtra(
+                            KEY_PLAYBACK_ROUTE_SWITCH_ENABLED, fallback.playbackRouteSwitch),
+                    intent.getBooleanExtra(
                             KEY_VERBOSE_LOGGING_ENABLED, fallback.verboseLogging));
         }
 
@@ -517,6 +532,7 @@ public final class SettingsManager {
                     .putExtra(KEY_SYSTEM_SHARE_ENABLED, systemShare)
                     .putExtra(KEY_AUDIO_VIDEO_SYNC_ENABLED, audioVideoSync)
                     .putExtra(KEY_STORY_PLAYBACK_RECOVERY_ENABLED, storyPlaybackRecovery)
+                    .putExtra(KEY_PLAYBACK_ROUTE_SWITCH_ENABLED, playbackRouteSwitch)
                     .putExtra(KEY_VERBOSE_LOGGING_ENABLED, verboseLogging);
         }
 
@@ -535,6 +551,7 @@ public final class SettingsManager {
                     && systemShare == other.systemShare
                     && audioVideoSync == other.audioVideoSync
                     && storyPlaybackRecovery == other.storyPlaybackRecovery
+                    && playbackRouteSwitch == other.playbackRouteSwitch
                     && verboseLogging == other.verboseLogging;
         }
 
@@ -555,6 +572,7 @@ public final class SettingsManager {
                     + " systemShare=" + systemShare
                     + " audioVideoSync=" + audioVideoSync
                     + " storyPlaybackRecovery=" + storyPlaybackRecovery
+                    + " playbackRouteSwitch=" + playbackRouteSwitch
                     + " verboseLogging=" + verboseLogging;
         }
     }

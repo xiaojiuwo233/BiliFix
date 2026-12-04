@@ -51,6 +51,8 @@ public interface HookApi {
 
     boolean isStoryPlaybackRecoveryEnabled();
 
+    boolean isPlaybackRouteSwitchEnabled();
+
     boolean isVerboseLoggingEnabled();
 
     /**

@@ -13,6 +13,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_AUDIO_VIDE
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_COMMENT_IP_LOCATION_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DYNAMIC_ARTICLE_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PAID_EMOTICON_FIX_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PLAYBACK_ROUTE_SWITCH_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PROFILE_IP_LOCATION_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_REGION_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_RELATION_FIX_ENABLED;
@@ -27,6 +28,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Toast;
@@ -292,6 +294,15 @@ final class SettingsUiHooks {
                                 addPreference, setKey, setTitle, setSummary,
                                 setPersistent, setOrder,
                                 setOnPreferenceChangeListener, setChecked);
+                        addSwitch(repairCategory, switchConstructor,
+                                KEY_PLAYBACK_ROUTE_SWITCH_ENABLED,
+                                "优化视频播放线路（试验性）",
+                                "尝试自动调整同码流线路顺序，效果未知，播放卡顿可以尝试开启，欢迎提供反馈信息",
+                                settings.isPlaybackRouteSwitchEnabled(), 9,
+                                changeListenerClass, context,
+                                addPreference, setKey, setTitle, setSummary,
+                                setPersistent, setOrder,
+                                setOnPreferenceChangeListener, setChecked);
                         Object enhanceCategory = createCategory(
                                 context, categoryConstructor, categoryTitleLayout,
                                 "增强", 1, setTitle, setLayoutResource, setOrder);
@@ -393,6 +404,7 @@ final class SettingsUiHooks {
                                 + " audioVideoSync=" + settings.isAudioVideoSyncEnabled()
                                 + " storyPlaybackRecovery="
                                 + settings.isStoryPlaybackRecoveryEnabled()
+                                + " playbackRouteSwitch=" + settings.isPlaybackRouteSwitchEnabled()
                                 + " verboseLogging=" + settings.isVerboseLoggingEnabled());
                         return null;
                     } catch (Throwable throwable) {
@@ -474,17 +486,64 @@ final class SettingsUiHooks {
                     String methodName = method.getName();
                     if ("a".equals(methodName) && args != null && args.length == 2) {
                         Object value = args[1];
-                        if (!(value instanceof Boolean)) {
+                        if (!(value instanceof Boolean enabled)) {
                             module.warn("setting change rejected: key=" + key
                                     + " value=" + summarizeObject(value));
                             return false;
                         }
-                        return settings.persist(context, key, (Boolean) value);
+                        if (enabled && KEY_PLAYBACK_ROUTE_SWITCH_ENABLED.equals(key)
+                                && isBiliRoamingReplacingVideoUpos(context)
+                                && confirmPlaybackRouteSwitch(context, args[0], setChecked)) {
+                            // The preference stays off until the positive button saves the change.
+                            return false;
+                        }
+                        return settings.persist(context, key, enabled);
                     }
                     return handleObjectMethod(proxy, methodName, args,
                             "BiliFixPreferenceChangeListener(" + key + ")");
                 });
         module.invoke(setOnPreferenceChangeListener, preference, listener);
+    }
+
+    private static boolean isBiliRoamingReplacingVideoUpos(Context context) {
+        try {
+            // The settings activity redirects every preference name to the host settings store.
+            Context application = context.getApplicationContext();
+            if (application == null) {
+                return false;
+            }
+            SharedPreferences roaming =
+                    application.getSharedPreferences("biliroaming", Context.MODE_PRIVATE);
+            return !"$1".equals(roaming.getString("upos_host", null))
+                    && (roaming.getBoolean("force_upos", false)
+                    || roaming.getBoolean("block_pcdn", false));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private boolean confirmPlaybackRouteSwitch(Context context, Object preference, Method setChecked) {
+        try {
+            new AlertDialog.Builder(context)
+                    .setMessage("检测到哔哩漫游正在替换视频线路：你已自定义 「UPOS 服务器设置」"
+                            + "并开启了「应用 UPOS 服务器到所有视频」或「阻止视频通过 PCDN 加载」。\n\n"
+                            + "这会导致线路异常，播放可能会更慢！")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("我知道我在做什么", (dialog, which) -> {
+                        if (settings.persist(context, KEY_PLAYBACK_ROUTE_SWITCH_ENABLED, true)) {
+                            try {
+                                module.invoke(setChecked, preference, true);
+                            } catch (Throwable throwable) {
+                                module.error("playback route switch refresh failed", throwable);
+                            }
+                        }
+                    })
+                    .show();
+            return true;
+        } catch (RuntimeException failure) {
+            module.error("BiliRoaming UPOS confirmation display failed", failure);
+            return false;
+        }
     }
 
     private Object createAboutClickListener(Class<?> listenerClass, Context context) {
