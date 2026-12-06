@@ -297,7 +297,7 @@ final class SettingsUiHooks {
                         addSwitch(repairCategory, switchConstructor,
                                 KEY_PLAYBACK_ROUTE_SWITCH_ENABLED,
                                 "优化视频播放线路（试验性）",
-                                "尝试自动调整同码流线路顺序，效果未知，播放卡顿可以尝试开启，欢迎提供反馈信息",
+                                "尝试自动调整同码流线路顺序，优化PCDN线路选择，效果未知，播放卡顿可以尝试开启，欢迎提供反馈信息",
                                 settings.isPlaybackRouteSwitchEnabled(), 9,
                                 changeListenerClass, context,
                                 addPreference, setKey, setTitle, setSummary,

@@ -11,10 +11,11 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Locale;
 
-/** Orders IJK DASH routes: regular CDN before PCDN, and another node before an alias of the primary. */
+/** Keeps IJK DASH tracks off PCDN, moving PCDN-only tracks to the source's UPOS mirror, and tries other nodes before aliases. */
 public final class PlaybackRouteHooks {
     private static final String IJK = "tv.danmaku.ijk.media.player.";
     private static final String[] GROUPS = {"dash_video_264", "dash_video_265", "dash_video_audio"};
+    private static final String[] SLOTS = {"dash_base_url", "dash_backup_url0", "dash_backup_url1"};
 
     private final HookApi module;
     private final ClassLoader classLoader;
@@ -72,28 +73,37 @@ public final class PlaybackRouteHooks {
             }
             for (String id : base.keySet()) {
                 String[] urls = {base.getString(id), backup0.getString(id), backup1.getString(id)};
-                int[] order = routeOrder(urls);
-                if (order == null || !isUnique(group.getIntArray("dash_id"), id)) {
+                String[] routed = route(urls, dash);
+                if (routed == null || !isUnique(group.getIntArray("dash_id"), id)) {
                     continue;
                 }
                 if (changed == 0 && Boolean.TRUE.equals(p2pPath.get())) {
                     return 0;
                 }
-                base.putString(id, urls[order[0]]);
-                backup0.putString(id, urls[order[1]]);
-                backup1.putString(id, urls[order[2]]);
+                base.putString(id, routed[0]);
+                backup0.putString(id, routed[1]);
+                backup1.putString(id, routed[2]);
                 changed++;
             }
         }
         return changed;
     }
 
-    private static int[] routeOrder(String[] urls) {
+    private static String[] route(String[] urls, Bundle dash) {
         String[] ends = new String[urls.length];
+        int[] rank = new int[urls.length];
         for (int i = 0; i < urls.length; i++) {
             ends[i] = endpoint(urls[i]);
             if (ends[i] == null) {
                 return null;
+            }
+            rank[i] = isPcdn(ends[i]) ? 2 : 0;
+            for (int j = 0; j < i; j++) {
+                // A retry on an alias reaches the same node again.
+                if (ends[j].equals(ends[i])) {
+                    rank[i]++;
+                    break;
+                }
             }
         }
         if (!interchangeable(urls)) {
@@ -101,21 +111,72 @@ public final class PlaybackRouteHooks {
         }
         int[] order = new int[urls.length];
         int next = 0;
-        // Regular CDN before PCDN, each group in the host's order.
-        for (int pass = 0; pass < 2; pass++) {
+        int regular = 0;
+        for (int r = 0; r < 4; r++) {
             for (int i = 0; i < urls.length; i++) {
-                if (isPcdn(ends[i]) == (pass == 1)) {
+                if (rank[i] == r) {
                     order[next++] = i;
                 }
             }
+            if (r == 1) {
+                regular = next;
+            }
         }
-        // A retry on an alias of the primary reaches the same node again.
-        if (ends[order[0]].equals(ends[order[1]]) && !ends[order[0]].equals(ends[order[2]])) {
-            int alias = order[1];
-            order[1] = order[2];
-            order[2] = alias;
+        if (regular > 0) {
+            // No PCDN backup: IJK takes the next slot on any retry and stays there while it is slow.
+            for (int i = regular; i < urls.length; i++) {
+                order[i] = order[i - regular];
+            }
+        } else {
+            String[] moved = onMirror(urls, dash);
+            if (moved != null) {
+                return moved;
+            }
         }
-        return order[0] == 0 && order[1] == 1 ? null : order;
+        return order[0] == 0 && order[1] == 1 && order[2] == 2 ? null
+                : new String[] {urls[order[0]], urls[order[1]], urls[order[2]]};
+    }
+
+    private static String[] onMirror(String[] urls, Bundle dash) {
+        for (String url : urls) {
+            int path = pathStart(url);
+            // A mirror accepts the signature of a plain UPOS path, not of the /v1/resource/ form.
+            if (url.startsWith("/upgcxcode/", path)) {
+                String mirror = mirror(dash);
+                if (mirror == null) {
+                    return null;
+                }
+                String moved = mirror + url.substring(path);
+                return new String[] {moved, moved, moved};
+            }
+        }
+        return null;
+    }
+
+    /** The scheme and authority of the first UPOS mirror the host offered in this source. */
+    private static String mirror(Bundle dash) {
+        for (String groupKey : GROUPS) {
+            Bundle group = dash.getBundle(groupKey);
+            for (String slot : SLOTS) {
+                Bundle urls = group != null ? group.getBundle(slot) : null;
+                if (urls == null) {
+                    continue;
+                }
+                for (String id : urls.keySet()) {
+                    String url = urls.getString(id);
+                    String end = endpoint(url);
+                    int path = end != null ? pathStart(url) : -1;
+                    if (path > 0 && end.startsWith("upos-") && !end.contains("-302")) {
+                        return url.substring(0, path);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int pathStart(String url) {
+        return url.indexOf('/', url.indexOf("://") + 3);
     }
 
     private static boolean isPcdn(String endpoint) {
