@@ -164,12 +164,11 @@ public final class ArticleHooks {
                 Object result = chain.proceed();
                 Activity activity = (Activity) chain.getThisObject();
                 activeColumnActivity = new WeakReference<>(activity);
-                registerSettingsReceiver(activity);
-                ensureSettingsLoaded(activity);
-                long cvid = getCvid(activity);
-                Integer type = articleTypes.get(cvid);
+                module.ensureFeatureSettings(activity);
                 if (verbose()) {
-                    debug("column resumed: cvid=" + cvid + " cachedType=" + type);
+                    long cvid = getCvid(activity);
+                    debug("column resumed: cvid=" + cvid
+                            + " cachedType=" + articleTypes.get(cvid));
                 }
                 return result;
             });
@@ -203,6 +202,9 @@ public final class ArticleHooks {
             Method responseBodyBytes = declaredMethod(responseBodyClass, "l");
 
             addHook("rx1.a.r(Response)", parseResponse, chain -> {
+                if (!isArticleFixEnabled()) {
+                    return chain.proceed();
+                }
                 try {
                     Object response = chain.getArg(0);
                     inspectArticleViewInfo(response, responseRequest, responsePeekBody,
@@ -401,9 +403,11 @@ public final class ArticleHooks {
                             + " url=" + safeSchema(url));
                     return true;
                 }
-                debug("MWeb URL delegated: activeArticleCvid="
-                        + (session == null ? 0L : session.cvid)
-                        + " url=" + safeSchema(url));
+                if (verbose()) {
+                    debug("MWeb URL delegated: activeArticleCvid="
+                            + (session == null ? 0L : session.cvid)
+                            + " url=" + safeSchema(url));
+                }
                 return chain.proceed();
             });
         });
@@ -415,10 +419,7 @@ public final class ArticleHooks {
             String dynamicId,
             String reason,
             boolean fallbackToMWeb) {
-        if (activity != null) {
-            registerSettingsReceiver(activity);
-            ensureSettingsLoaded(activity);
-        }
+        module.ensureFeatureSettings(activity);
         if (!isArticleFixEnabled()) {
             debug("Opus renderer disabled by setting: cvid=" + cvid
                     + " reason=" + reason);
@@ -754,18 +755,6 @@ public final class ArticleHooks {
         return module.isArticleFixEnabled();
     }
 
-    private boolean isImagePreviewEnabled() {
-        return module.isImagePreviewEnabled();
-    }
-
-    private void registerSettingsReceiver(Context context) {
-        module.ensureFeatureSettings(context);
-    }
-
-    private void ensureSettingsLoaded(Context context) {
-        module.ensureFeatureSettings(context);
-    }
-
     private boolean deoptimize(Method method) {
         return module.deoptimizeFeatureMethod(method);
     }
@@ -777,11 +766,6 @@ public final class ArticleHooks {
     private Method declaredMethod(Class<?> owner, String name, Class<?>... parameterTypes)
             throws NoSuchMethodException {
         return module.declaredMethod(owner, name, parameterTypes);
-    }
-
-    private Method publicMethod(Class<?> owner, String name, Class<?>... parameterTypes)
-            throws NoSuchMethodException {
-        return module.publicMethod(owner, name, parameterTypes);
     }
 
     private Field declaredField(Class<?> owner, String name) throws NoSuchFieldException {

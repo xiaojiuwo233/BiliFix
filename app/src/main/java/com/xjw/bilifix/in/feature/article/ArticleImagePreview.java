@@ -93,8 +93,7 @@ final class ArticleImagePreview {
             Object columnWebView,
             String loadUrl,
             String source) throws Throwable {
-        registerSettingsReceiver(activity);
-        ensureSettingsLoaded(activity);
+        module.ensureFeatureSettings(activity);
 
         Object biliWebView = columnWebView == null ? null
                 : invoke(columnWebViewGetBiliWebView, columnWebView);
@@ -428,14 +427,6 @@ final class ArticleImagePreview {
 
     private boolean isImagePreviewEnabled() {
         return module.isImagePreviewEnabled();
-    }
-
-    private void registerSettingsReceiver(Context context) {
-        module.ensureFeatureSettings(context);
-    }
-
-    private void ensureSettingsLoaded(Context context) {
-        module.ensureFeatureSettings(context);
     }
 
     private Class<?> load(ClassLoader loader, String name) throws ClassNotFoundException {

@@ -38,23 +38,21 @@ public final class OpusRendererScript {
                         .bilifix-opus-reader{box-sizing:border-box;padding:8px 18px 28px;color:#2f3238;font-size:16px;line-height:1.75;word-break:break-word;overflow-wrap:anywhere}
                         .night-mode .bilifix-opus-reader{color:#d0d3d7}
                         .bilifix-opus-paragraph{margin:0 0 12px;min-height:8px;white-space:pre-wrap}
-                        .bilifix-opus-paragraph.center{text-align:center}
                         .bilifix-opus-quote{margin:4px 0 14px;padding:6px 10px;border-left:4px solid #c9ccd0;background:rgba(128,128,128,.10)}
-                        .bilifix-opus-heading{margin:20px 0 10px;font-size:20px;line-height:1.45;font-weight:700}
+                        .bilifix-opus-quote .bilifix-opus-paragraph{margin:0}
+                        .bilifix-opus-heading{margin:20px 0 10px;font-size:20px;line-height:1.45;font-weight:700;white-space:pre-line}
                         .bilifix-opus-image{display:block;width:100%;height:auto;margin:8px 0 14px;border-radius:4px;background:rgba(128,128,128,.08)}
                         .bilifix-opus-image.bilifix-previewable{cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
                         .bilifix-opus-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0 14px}
                         .bilifix-opus-grid .bilifix-opus-image{height:160px;margin:0;object-fit:cover}
+                        .bilifix-opus-line{display:block;max-width:100%;margin:18px auto}
                         .bilifix-opus-list{margin:0 0 14px;padding-left:24px}
                         .bilifix-opus-list li{margin:4px 0}
-                        .bilifix-opus-card{display:flex;gap:10px;align-items:center;margin:8px 0 14px;padding:10px;border-radius:6px;background:rgba(128,128,128,.10);color:inherit;text-decoration:none}
-                        .bilifix-opus-card img{width:104px;height:65px;object-fit:cover;border-radius:4px;flex:none}
-                        .bilifix-opus-card-copy{min-width:0;display:flex;flex-direction:column;gap:3px}
+                        .bilifix-opus-card{display:flex;flex-direction:column;gap:3px;margin:8px 0 14px;padding:10px 12px;border-radius:6px;background:rgba(128,128,128,.10);color:inherit;text-decoration:none}
                         .bilifix-opus-card-title{font-weight:600;line-height:1.4}
                         .bilifix-opus-card-desc{font-size:13px;line-height:1.4;color:#9499a0}
                         .bilifix-opus-code{box-sizing:border-box;margin:8px 0 14px;padding:12px;overflow:auto;border-radius:6px;background:rgba(128,128,128,.12);font:13px/1.55 monospace;white-space:pre-wrap}
                         .bilifix-opus-link{color:#00aeec;text-decoration:none}
-                        .bilifix-opus-emoji{width:20px;height:20px;vertical-align:text-bottom}
                         .bilifix-opus-divider{border:0;border-top:1px solid rgba(128,128,128,.28);margin:18px 0}
                         .bilifix-opus-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:28px 0 0;color:#9499a0;font-size:12px;line-height:1.6}
                         .bilifix-opus-meta-left{display:flex;align-items:center;gap:14px;min-width:0;white-space:nowrap}
@@ -75,6 +73,8 @@ public final class OpusRendererScript {
                     };
                     const validColor = value => typeof value === 'string'
                       && /^#[0-9a-f]{6}$/i.test(value);
+                    const safeUrl = value => typeof value === 'string'
+                      && /^((https?|bilibili):)?[/][/]/i.test(value) ? value : '';
                     const applyTextStyle = (element, source) => {
                       const styleData = source && source.style || {};
                       if (styleData.bold) element.style.fontWeight = '700';
@@ -87,43 +87,26 @@ public final class OpusRendererScript {
                     };
                     const appendNodes = (parent, nodes) => {
                       (Array.isArray(nodes) ? nodes : []).forEach(node => {
-                        if (node && node.word) {
+                        if (!node) return;
+                        if (node.word) {
                           const span = make('span');
                           span.textContent = node.word.words || '';
                           applyTextStyle(span, node.word);
                           parent.appendChild(span);
-                          return;
-                        }
-                        if (node && node.rich) {
-                          const rich = node.rich;
-                          if (rich.emoji && rich.emoji.url) {
-                            const image = make('img', 'bilifix-opus-emoji');
-                            image.src = rich.emoji.url;
-                            image.alt = rich.orig_text || rich.text || '';
-                            parent.appendChild(image);
-                            return;
-                          }
-                          const linked = typeof rich.jump_url === 'string'
-                            && rich.jump_url.length > 0;
-                          const span = make(linked ? 'a' : 'span',
-                            linked ? 'bilifix-opus-link' : '');
-                          span.textContent = rich.text || rich.orig_text || '';
-                          applyTextStyle(span, rich);
-                          if (linked) span.href = rich.jump_url;
+                        } else if (node.link) {
+                          const href = safeUrl(node.link.link);
+                          const span = make(href ? 'a' : 'span', href ? 'bilifix-opus-link' : '');
+                          span.textContent = node.link.show_text || '';
+                          applyTextStyle(span, node.link);
+                          if (href) span.href = href;
                           parent.appendChild(span);
-                          return;
-                        }
-                        if (node && node.formula) {
-                          const span = make('span');
-                          span.textContent = node.formula.latex_content || '';
-                          parent.appendChild(span);
+                        } else if (node.emote) {
+                          parent.appendChild(document.createTextNode(node.emote.raw_text || ''));
+                        } else if (node.formula) {
+                          parent.appendChild(
+                            document.createTextNode(node.formula.latex_content || ''));
                         }
                       });
-                    };
-                    const normalizePictures = picture => {
-                      if (!picture) return [];
-                      if (Array.isArray(picture.pics)) return picture.pics;
-                      return picture.url ? [picture] : [];
                     };
                     const gallery = [];
                     const openGallery = (event, galleryIndex) => {
@@ -172,81 +155,91 @@ public final class OpusRendererScript {
                       });
                       if (holder !== parent) parent.appendChild(holder);
                     };
-                    const firstObjectValue = object => {
-                      if (!object) return null;
-                      const keys = ['ugc', 'common', 'live', 'opus', 'music', 'vote', 'goods', 'item_null'];
-                      for (const key of keys) if (object[key]) return object[key];
-                      return null;
-                    };
-                    const appendCard = (parent, paragraph) => {
-                      const card = paragraph && paragraph.link_card && paragraph.link_card.card;
+                    const appendCard = (parent, linkCard) => {
+                      const card = linkCard && linkCard.card;
                       if (!card) return;
-                      const data = firstObjectValue(card) || card;
-                      const anchor = make('a', 'bilifix-opus-card');
-                      const url = data.jump_url || card.jump_url;
-                      if (url) anchor.href = url;
-                      const cover = data.cover || data.head_icon;
-                      if (cover) {
-                        const image = make('img');
-                        image.src = String(cover).replace(/^http:/, 'https:');
-                        image.alt = '';
-                        anchor.appendChild(image);
-                      }
-                      const copy = make('span', 'bilifix-opus-card-copy');
+                      const href = safeUrl(card.link);
+                      const anchor = make(href ? 'a' : 'div', 'bilifix-opus-card');
+                      if (href) anchor.href = href;
                       const title = make('span', 'bilifix-opus-card-title');
-                      title.textContent = data.title || data.name || data.desc || data.text
-                        || card.type || '相关内容';
-                      copy.appendChild(title);
-                      const description = data.desc_second || data.desc1 || data.desc2
-                        || data.brief || data.label || data.head_text;
-                      if (description) {
-                        const desc = make('span', 'bilifix-opus-card-desc');
-                        desc.textContent = description;
-                        copy.appendChild(desc);
+                      title.textContent = card.show_text || linkCard.default_text || '相关内容';
+                      anchor.appendChild(title);
+                      if (card.show_text && linkCard.default_text) {
+                        const label = make('span', 'bilifix-opus-card-desc');
+                        label.textContent = linkCard.default_text;
+                        anchor.appendChild(label);
                       }
-                      anchor.appendChild(copy);
                       parent.appendChild(anchor);
                     };
+                    const appendBlock = (parent, tag, className, format, nodes) => {
+                      const block = make(tag, className);
+                      if (format.align === 1) block.style.textAlign = 'center';
+                      if (format.align === 2) block.style.textAlign = 'right';
+                      if (format.indent && format.indent.first_line_indent) {
+                        block.style.textIndent = '2em';
+                      }
+                      appendNodes(block, nodes);
+                      parent.appendChild(block);
+                      return block;
+                    };
+                    // Quote lines and list items come one per paragraph and a shared combine_hash
+                    // joins a run; text paragraphs carrying a list's hash continue its last item.
+                    let group = null;
                     const appendParagraph = (parent, paragraph) => {
-                      const type = Number(paragraph && paragraph.para_type);
-                      if (type === 1 || type === 4) {
-                        const block = make('div', type === 4
-                          ? 'bilifix-opus-paragraph bilifix-opus-quote'
-                          : 'bilifix-opus-paragraph');
-                        if (paragraph.align === 1 || paragraph.format && paragraph.format.align === 1) {
-                          block.classList.add('center');
+                      if (!paragraph) return;
+                      const type = Number(paragraph.para_type);
+                      const format = paragraph.format || {};
+                      const hash = format.combine_hash || '';
+                      const nodes = paragraph.text && paragraph.text.nodes;
+                      if (type === 4 || type === 5 || type === 6) {
+                        if (!group || group.type !== type || group.hash !== hash) {
+                          group = {
+                            type,
+                            hash,
+                            element: make(type === 4 ? 'blockquote' : type === 5 ? 'ol' : 'ul',
+                              type === 4 ? 'bilifix-opus-quote' : 'bilifix-opus-list')
+                          };
+                          parent.appendChild(group.element);
                         }
-                        appendNodes(block, paragraph.text && paragraph.text.nodes);
-                        parent.appendChild(block);
-                      } else if (type === 2) {
-                        appendPictures(parent, normalizePictures(paragraph.pic));
+                        if (type === 4) {
+                          appendBlock(group.element, 'div', 'bilifix-opus-paragraph', format, nodes);
+                          return;
+                        }
+                        const listFormat = format.list_format || {};
+                        group.item = appendBlock(group.element, 'li', '', format, nodes);
+                        if (type === 5 && listFormat.order > 0) group.item.value = listFormat.order;
+                        if (listFormat.level > 1) {
+                          group.item.style.marginLeft = `${(listFormat.level - 1) * 1.5}em`;
+                        }
+                        return;
+                      }
+                      if (type === 1 && hash && group && group.item && group.hash === hash) {
+                        appendBlock(group.item, 'div', 'bilifix-opus-paragraph', format, nodes);
+                        return;
+                      }
+                      group = null;
+                      if (type === 2) {
+                        appendPictures(parent, paragraph.pic && paragraph.pic.pics || []);
                       } else if (type === 3) {
-                        const pictures = normalizePictures(paragraph.line && paragraph.line.pic);
-                        if (pictures.length) appendPictures(parent, pictures);
-                        else parent.appendChild(make('hr', 'bilifix-opus-divider'));
-                      } else if (type === 5) {
-                        const listData = paragraph.list || {};
-                        const list = make(listData.style === 2 ? 'ol' : 'ul', 'bilifix-opus-list');
-                        (listData.items || []).forEach(item => {
-                          const row = make('li');
-                          appendNodes(row, item.nodes);
-                          list.appendChild(row);
-                        });
-                        parent.appendChild(list);
-                      } else if (type === 6) {
-                        appendCard(parent, paragraph);
-                      } else if (type === 7 && paragraph.code) {
+                        const pic = paragraph.line && paragraph.line.pic;
+                        if (pic && pic.url) {
+                          const image = make('img', 'bilifix-opus-line');
+                          image.src = String(pic.url).replace(/^http:/, 'https:');
+                          image.alt = '';
+                          parent.appendChild(image);
+                        } else {
+                          parent.appendChild(make('hr', 'bilifix-opus-divider'));
+                        }
+                      } else if (type === 7) {
+                        appendCard(parent, paragraph.link_card);
+                      } else if (type === 8 && paragraph.code) {
                         const code = make('pre', 'bilifix-opus-code');
                         code.textContent = paragraph.code.content || '';
                         parent.appendChild(code);
-                      } else if (type === 8) {
-                        const heading = make('h2', 'bilifix-opus-heading');
-                        appendNodes(heading, paragraph.heading && paragraph.heading.nodes);
-                        parent.appendChild(heading);
-                      } else if (paragraph && paragraph.text) {
-                        const fallback = make('div', 'bilifix-opus-paragraph');
-                        appendNodes(fallback, paragraph.text.nodes);
-                        parent.appendChild(fallback);
+                      } else if (paragraph.text) {
+                        appendBlock(parent, type === 9 ? 'h2' : 'div',
+                          type === 9 ? 'bilifix-opus-heading' : 'bilifix-opus-paragraph',
+                          format, nodes);
                       }
                     };
 
