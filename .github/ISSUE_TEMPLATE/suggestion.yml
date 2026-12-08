@@ -1,0 +1,34 @@
+name: 建议/讨论
+description: 提供一些建议或者讨论一些功能
+labels: [discussion]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: 模块
+      description: 框架模块列表中显示的名称
+      options:
+        - BiliFix White（国际白版 3.20.4）
+        - BiliFix（新版国际版 6.2.6 及以上）
+    validations:
+      required: true
+  - type: input
+    id: host-version
+    attributes:
+      label: 哔哩哔哩版本
+      description: 系统应用信息页中显示的版本
+      placeholder: 例如 3.20.4
+    validations:
+      required: true
+  - type: textarea
+    id: content
+    attributes:
+      label: 内容
+      description: 小建议小修改，测试结果，或者向我们分享一些内容。
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明
+      description: 可选补充系统环境等。

@@ -96,4 +96,4 @@ jobs:
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
           archive: false
-          retention-days: 14
+          retention-days: 90

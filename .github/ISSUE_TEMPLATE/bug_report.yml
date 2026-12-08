@@ -1,0 +1,100 @@
+name: 问题反馈
+description: 遇到了 BUG，异常，功能失效
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: 详细日志在 B 站「设置」→ BiliFix → 调试中开启，重启 B 站后生效。缺少复现步骤或日志的 issue 会被关闭。
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 反馈前确认
+      options:
+        - label: '我已安装并测试最新的 CI 构建（[白版](https://github.com/xiaojiuwo233/BiliFix/actions?query=branch%3Amain+event%3Apush)、[新版](https://github.com/xiaojiuwo233/BiliFix/actions?query=branch%3A6.2.6+event%3Apush)），问题依旧存在'
+          required: true
+        - label: 我已搜索过现有 issue，没有相同的问题
+          required: true
+        - label: 我已开启详细日志，并在复现问题后抓取了日志
+          required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 模块
+      description: 框架模块列表中显示的名称
+      options:
+        - BiliFix White（国际白版 3.20.4）
+        - BiliFix（新版国际版 6.2.6 及以上）
+    validations:
+      required: true
+  - type: input
+    id: module-version
+    attributes:
+      label: 模块版本
+      description: B 站「设置」→ BiliFix → 关于中显示的版本。使用 CI 构建的请附上 Actions 运行链接。
+      placeholder: 例如 0.14.0 或 b6-0.10.0
+    validations:
+      required: true
+  - type: input
+    id: host-version
+    attributes:
+      label: 哔哩哔哩版本
+      description: 系统应用信息页中显示的版本
+      placeholder: 例如 3.20.4
+    validations:
+      required: true
+  - type: input
+    id: framework
+    attributes:
+      label: Xposed 框架及版本
+      placeholder: 例如 LSPosed 1.x、NPatch 1.0.5
+    validations:
+      required: true
+  - type: dropdown
+    id: rootless
+    attributes:
+      label: 是否为免 Root 环境（例如 NPatch）
+      options:
+        - 是
+        - 否
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统
+      placeholder: 例如 小米 14 / HyperOS 2 / Android 15
+    validations:
+      required: true
+  - type: input
+    id: other-modules
+    attributes:
+      label: 同时作用于 B 站的其他模块
+      placeholder: 例如 哔哩漫游，没有可留空
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 此问题的出现概率
+      options:
+        - 在我的设备上必定触发（可复现）
+        - 概率触发
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 出现了什么问题，怎样复现，正常应该是什么样。可附截图或录屏。
+      placeholder: |
+        复现步骤：
+        1. 打开……
+        2. 点击……
+        3. 出现……
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 把日志文件拖到此框上传。LSPosed 可在管理器的日志页保存；免 Root 框架可用 `adb logcat` 抓取，模块日志标签为 `BiliFix.In`。闪退请附上崩溃堆栈。
+    validations:
+      required: true

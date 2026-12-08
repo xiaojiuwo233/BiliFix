@@ -1,0 +1,34 @@
+name: 功能请求
+description: 提出一个新功能
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: 模块
+      description: 框架模块列表中显示的名称
+      options:
+        - BiliFix White（国际白版 3.20.4）
+        - BiliFix（新版国际版 6.2.6 及以上）
+    validations:
+      required: true
+  - type: input
+    id: host-version
+    attributes:
+      label: 哔哩哔哩版本
+      description: 系统应用信息页中显示的版本
+      placeholder: 例如 3.20.4
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 功能描述
+      description: 想要什么功能，涉及哪个页面。可附截图，或国内版、PiliPlus 等的类似实现作为参考。
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明
+      description: 可选补充系统环境等。
