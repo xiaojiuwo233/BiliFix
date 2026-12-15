@@ -19,6 +19,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_REGION_FIX
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_RELATION_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_SETTINGS_ENTRY;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_SPACE_DOMESTIC_MODULES_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_STORY_ACCURATE_SEEK_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_STORY_PLAYBACK_RECOVERY_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_SYSTEM_SHARE_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_VERBOSE_LOGGING_ENABLED;
@@ -352,6 +353,15 @@ final class SettingsUiHooks {
                                 addPreference, setKey, setTitle, setSummary,
                                 setPersistent, setOrder,
                                 setOnPreferenceChangeListener, setChecked);
+                        addSwitch(enhanceCategory, switchConstructor,
+                                KEY_STORY_ACCURATE_SEEK_ENABLED,
+                                "竖屏视频精准跳转",
+                                "移除跳转关键帧纠正，跳转可能会变慢",
+                                settings.isStoryAccurateSeekEnabled(), 5,
+                                changeListenerClass, context,
+                                addPreference, setKey, setTitle, setSummary,
+                                setPersistent, setOrder,
+                                setOnPreferenceChangeListener, setChecked);
 
                         Object debugCategory = createCategory(
                                 context, categoryConstructor, categoryTitleLayout,
@@ -405,6 +415,7 @@ final class SettingsUiHooks {
                                 + " storyPlaybackRecovery="
                                 + settings.isStoryPlaybackRecoveryEnabled()
                                 + " playbackRouteSwitch=" + settings.isPlaybackRouteSwitchEnabled()
+                                + " storyAccurateSeek=" + settings.isStoryAccurateSeekEnabled()
                                 + " verboseLogging=" + settings.isVerboseLoggingEnabled());
                         return null;
                     } catch (Throwable throwable) {

@@ -32,6 +32,7 @@ import com.xjw.bilifix.in.feature.emoticon.PaidEmoticonHooks;
 import com.xjw.bilifix.in.feature.location.IpLocationHooks;
 import com.xjw.bilifix.in.feature.player.AudioVideoSyncHooks;
 import com.xjw.bilifix.in.feature.player.PlaybackRouteHooks;
+import com.xjw.bilifix.in.feature.player.StoryAccurateSeekHooks;
 import com.xjw.bilifix.in.feature.player.StoryPlaybackRecoveryHooks;
 import com.xjw.bilifix.in.feature.share.SystemShareHooks;
 import com.xjw.bilifix.in.feature.settings.SettingsManager;
@@ -151,6 +152,9 @@ public final class BiliFixModule extends XposedModule implements HookApi {
             features.add(new Feature("playback route switch",
                     settingsManager::isPlaybackRouteSwitchEnabled,
                     () -> new PlaybackRouteHooks(this, classLoader).install()));
+            features.add(new Feature("Story accurate seek",
+                    settingsManager::isStoryAccurateSeekEnabled,
+                    () -> new StoryAccurateSeekHooks(this, classLoader).install()));
             features.add(new Feature("dynamic article",
                     settingsManager::isDynamicArticleFixEnabled,
                     () -> new DynamicArticleIdentityHooks(this, classLoader, moss).install()));
@@ -410,6 +414,11 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     @Override
     public boolean isPlaybackRouteSwitchEnabled() {
         return settingsManager.isPlaybackRouteSwitchEnabled();
+    }
+
+    @Override
+    public boolean isStoryAccurateSeekEnabled() {
+        return settingsManager.isStoryAccurateSeekEnabled();
     }
 
     @Override
