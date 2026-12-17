@@ -11,6 +11,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_AI_SUBTITL
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_ARTICLE_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_AUDIO_VIDEO_SYNC_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_COMMENT_IP_LOCATION_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DOMESTIC_FEED_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DYNAMIC_ARTICLE_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_FOLDED_COMMENTS_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PAID_EMOTICON_FIX_ENABLED;
@@ -372,6 +373,15 @@ final class SettingsUiHooks {
                                 addPreference, setKey, setTitle, setSummary,
                                 setPersistent, setOrder,
                                 setOnPreferenceChangeListener, setChecked);
+                        addSwitch(enhanceCategory, switchConstructor,
+                                KEY_DOMESTIC_FEED_ENABLED,
+                                "使用国内版推荐",
+                                "首页推荐从国内版拉取，意义未知",
+                                settings.isDomesticFeedEnabled(), 6,
+                                changeListenerClass, context,
+                                addPreference, setKey, setTitle, setSummary,
+                                setPersistent, setOrder,
+                                setOnPreferenceChangeListener, setChecked);
 
                         Object debugCategory = createCategory(
                                 context, categoryConstructor, categoryTitleLayout,
@@ -427,6 +437,7 @@ final class SettingsUiHooks {
                                 + " playbackRouteSwitch=" + settings.isPlaybackRouteSwitchEnabled()
                                 + " storyAccurateSeek=" + settings.isStoryAccurateSeekEnabled()
                                 + " foldedComments=" + settings.isFoldedCommentsEnabled()
+                                + " domesticFeed=" + settings.isDomesticFeedEnabled()
                                 + " verboseLogging=" + settings.isVerboseLoggingEnabled());
                         return null;
                     } catch (Throwable throwable) {

@@ -57,6 +57,8 @@ public interface HookApi {
 
     boolean isFoldedCommentsEnabled();
 
+    boolean isDomesticFeedEnabled();
+
     boolean isVerboseLoggingEnabled();
 
     /**

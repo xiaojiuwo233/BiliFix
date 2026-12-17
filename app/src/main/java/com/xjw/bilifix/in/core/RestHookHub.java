@@ -36,11 +36,18 @@ public final class RestHookHub {
         String rewrite(String userAgent) throws Throwable;
     }
 
+    /** Signs a GET query in place of the host; returns null to leave it to the host. */
+    @FunctionalInterface
+    public interface QuerySigner {
+        Object sign(Object interceptor, Map<String, String> parameters) throws Throwable;
+    }
+
     private final HookApi module;
     private final ClassLoader classLoader;
     private final List<RequestScope> requestScopes = new CopyOnWriteArrayList<>();
     private final List<CommonParamListener> commonParamListeners = new CopyOnWriteArrayList<>();
     private final List<UserAgentRewriter> userAgentRewriters = new CopyOnWriteArrayList<>();
+    private final List<QuerySigner> querySigners = new CopyOnWriteArrayList<>();
     private final Set<String> installedGroups = new HashSet<>();
 
     public RestHookHub(HookApi module, ClassLoader classLoader) {
@@ -60,6 +67,10 @@ public final class RestHookHub {
         userAgentRewriters.add(rewriter);
     }
 
+    public synchronized void addQuerySigner(QuerySigner signer) {
+        querySigners.add(signer);
+    }
+
     public synchronized void install() {
         int before = installedGroups.size();
         if (!requestScopes.isEmpty()) {
@@ -71,12 +82,16 @@ public final class RestHookHub {
         if (!userAgentRewriters.isEmpty()) {
             installGroup("REST user agent", this::installUserAgentHook);
         }
+        if (!querySigners.isEmpty()) {
+            installGroup("REST query signer", this::installQuerySignerHook);
+        }
         if (installedGroups.size() == before) {
             return;
         }
         module.info("REST shared hooks installed: requestScopes=" + requestScopes.size()
                 + " commonParamListeners=" + commonParamListeners.size()
                 + " userAgentRewriters=" + userAgentRewriters.size()
+                + " querySigners=" + querySigners.size()
                 + " groups=" + installedGroups.size());
     }
 
@@ -142,6 +157,34 @@ public final class RestHookHub {
                 }
             }
             return value;
+        });
+    }
+
+    private void installQuerySignerHook() throws Throwable {
+        Class<?> interceptorClass = module.load(classLoader, INTERCEPTOR_CLASS);
+        Method signQuery = module.declaredMethod(interceptorClass, "signQuery", Map.class);
+        Method addCommonParamToUrl = module.declaredMethod(interceptorClass,
+                "addCommonParamToUrl", module.load(classLoader, "okhttp3.t"),
+                module.load(classLoader, REQUEST_CLASS + "$a"));
+        // signQuery is 5 code units; GET queries reach it from addCommonParamToUrl (53).
+        module.deoptimizeFeatureMethod(addCommonParamToUrl);
+
+        module.addHook("REST shared query signer", signQuery, chain -> {
+            @SuppressWarnings("unchecked")
+            Map<String, String> parameters = (Map<String, String>) chain.getArg(0);
+            Object interceptor = chain.getThisObject();
+            for (QuerySigner signer : querySigners) {
+                try {
+                    Object signed = signer.sign(interceptor, parameters);
+                    if (signed != null) {
+                        return signed;
+                    }
+                } catch (Throwable throwable) {
+                    module.error("REST shared query signer failed; host signature kept",
+                            throwable);
+                }
+            }
+            return chain.proceed();
         });
     }
 
