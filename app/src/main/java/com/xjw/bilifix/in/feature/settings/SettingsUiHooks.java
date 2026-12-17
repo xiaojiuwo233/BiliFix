@@ -9,6 +9,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_ABOUT;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_AI_COMMENT_TRANSLATION_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_AI_SUBTITLE_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_ARTICLE_FIX_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_CHECK_UPDATE;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_AUDIO_VIDEO_SYNC_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_COMMENT_IP_LOCATION_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DOMESTIC_FEED_ENABLED;
@@ -34,23 +35,33 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.Html;
+import android.text.method.LinkMovementMethod;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import com.xjw.bilifix.in.BuildConfig;
 import com.xjw.bilifix.in.core.HookApi;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
 /** Builds the BiliFix entry and settings page with the host application's preference widgets. */
 final class SettingsUiHooks {
+    private static final String UPDATE_SUMMARY = "从 GitHub 获取新版本";
+
     private final HookApi module;
     private final SettingsManager settings;
+    private final UpdateChecker updateChecker;
+    // Main thread only: a second tap while the first check runs would open a second dialog.
+    private boolean updateClickPending;
 
     SettingsUiHooks(HookApi module, SettingsManager settings) {
         this.module = module;
         this.settings = settings;
+        this.updateChecker = new UpdateChecker(module);
     }
 
     void install(ClassLoader classLoader) {
@@ -411,6 +422,17 @@ final class SettingsUiHooks {
                                 clickListenerClass, context);
                         module.invoke(setOnPreferenceClickListener, about, clickListener);
                         module.invoke(addPreference, aboutCategory, about);
+                        Object update = entryConstructor.newInstance(context);
+                        module.invoke(setKey, update, KEY_CHECK_UPDATE);
+                        module.invoke(setTitle, update, "检查更新");
+                        module.invoke(setSummary, update, UPDATE_SUMMARY);
+                        module.invoke(setPersistent, update, false);
+                        module.invoke(setOrder, update, 1);
+                        module.invoke(setOnPreferenceClickListener, update,
+                                createUpdateClickListener(
+                                        clickListenerClass, context, update, setSummary));
+                        module.invoke(addPreference, aboutCategory, update);
+                        remindUpdate(context, update, setSummary);
 
                         module.info("BiliFix settings page created: version="
                                 + BuildConfig.VERSION_NAME
@@ -598,6 +620,113 @@ final class SettingsUiHooks {
                     return handleObjectMethod(proxy, method.getName(), args,
                             "BiliFixAboutClickListener");
                 });
+    }
+
+    private void remindUpdate(Context context, Object entry, Method setSummary) {
+        Context appContext = context.getApplicationContext();
+        WeakReference<Object> entryRef = new WeakReference<>(entry);
+        updateChecker.check(true, (latest, failure) -> {
+            try {
+                if (failure != null) {
+                    return;
+                }
+                if (latest == null || !latest.isNewer()) {
+                    setUpdateSummary(entryRef, setSummary, "已是最新版本");
+                    return;
+                }
+                setUpdateSummary(entryRef, setSummary, "发现新版本 " + latest.versionName);
+                Toast.makeText(appContext, "BiliFix 有新版本 " + latest.versionName
+                        + "，可在「关于」中检查更新", Toast.LENGTH_LONG).show();
+            } catch (Throwable throwable) {
+                module.error("update reminder failed", throwable);
+            }
+        });
+    }
+
+    private Object createUpdateClickListener(
+            Class<?> listenerClass, Context context, Object entry, Method setSummary) {
+        Context appContext = context.getApplicationContext();
+        WeakReference<Context> contextRef = new WeakReference<>(context);
+        WeakReference<Object> entryRef = new WeakReference<>(entry);
+        return Proxy.newProxyInstance(
+                listenerClass.getClassLoader(),
+                new Class<?>[]{listenerClass},
+                (proxy, method, args) -> {
+                    if (!"onPreferenceClick".equals(method.getName())) {
+                        return handleObjectMethod(proxy, method.getName(), args,
+                                "BiliFixUpdateClickListener");
+                    }
+                    if (updateClickPending) {
+                        return true;
+                    }
+                    try {
+                        updateClickPending = true;
+                        setUpdateSummary(entryRef, setSummary, "正在检查…");
+                        updateChecker.check(false, (latest, failure) -> {
+                            updateClickPending = false;
+                            try {
+                                showUpdateResult(contextRef.get(), appContext, entryRef,
+                                        setSummary, latest, failure);
+                            } catch (Throwable throwable) {
+                                module.error("update result display failed", throwable);
+                            }
+                        });
+                    } catch (Throwable throwable) {
+                        updateClickPending = false;
+                        module.error("update check launch failed", throwable);
+                    }
+                    return true;
+                });
+    }
+
+    private void showUpdateResult(
+            Context context,
+            Context appContext,
+            WeakReference<Object> entryRef,
+            Method setSummary,
+            UpdateChecker.Release latest,
+            Throwable failure) throws Throwable {
+        if (failure != null) {
+            setUpdateSummary(entryRef, setSummary, UPDATE_SUMMARY);
+            Toast.makeText(appContext, "检查更新失败，请稍后再试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (latest == null || !latest.isNewer()) {
+            setUpdateSummary(entryRef, setSummary, "已是最新版本");
+            Toast.makeText(appContext, "已是最新版本", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        setUpdateSummary(entryRef, setSummary, "发现新版本 " + latest.versionName);
+        if (!(context instanceof Activity)
+                || ((Activity) context).isFinishing() || ((Activity) context).isDestroyed()) {
+            return;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle("BiliFix " + latest.versionName)
+                .setMessage(Html.fromHtml(latest.notesHtml, Html.FROM_HTML_MODE_COMPACT))
+                .setNegativeButton("取消", null)
+                .setPositiveButton("下载", (ignored, which) -> {
+                    try {
+                        context.startActivity(new Intent(
+                                Intent.ACTION_VIEW, Uri.parse(latest.apkUrl())));
+                    } catch (Throwable throwable) {
+                        module.error("update download launch failed", throwable);
+                        Toast.makeText(appContext, "无法打开下载链接", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .show();
+        TextView message = dialog.findViewById(android.R.id.message);
+        if (message != null) {
+            message.setMovementMethod(LinkMovementMethod.getInstance());
+        }
+    }
+
+    private void setUpdateSummary(
+            WeakReference<Object> entryRef, Method setSummary, String summary) throws Throwable {
+        Object entry = entryRef.get();
+        if (entry != null) {
+            module.invoke(setSummary, entry, summary);
+        }
     }
 
     private Object createIncompatibleClickListener(Class<?> listenerClass, Context context) {

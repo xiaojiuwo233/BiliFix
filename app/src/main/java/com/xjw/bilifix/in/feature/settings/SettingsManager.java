@@ -76,6 +76,7 @@ public final class SettingsManager {
             "bilifix_verbose_logging_enabled";
     static final String KEY_SETTINGS_ENTRY = "bilifix_settings_entry";
     static final String KEY_ABOUT = "bilifix_about";
+    static final String KEY_CHECK_UPDATE = "bilifix_check_update";
     static final String ARG_BILIFIX_SETTINGS_PAGE = "bilifix_settings_page";
 
     static final String ADVANCED_SETTINGS_FRAGMENT =
