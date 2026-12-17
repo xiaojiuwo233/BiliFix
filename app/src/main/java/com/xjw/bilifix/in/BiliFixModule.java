@@ -26,6 +26,7 @@ import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.RestHookHub;
 import com.xjw.bilifix.in.feature.article.ArticleHooks;
 import com.xjw.bilifix.in.feature.article.DynamicArticleIdentityHooks;
+import com.xjw.bilifix.in.feature.comment.FoldedCommentHooks;
 import com.xjw.bilifix.in.feature.commenttranslation.CommentTranslationHooks;
 import com.xjw.bilifix.in.feature.compat.CompatFeatureHooks;
 import com.xjw.bilifix.in.feature.emoticon.PaidEmoticonHooks;
@@ -161,6 +162,9 @@ public final class BiliFixModule extends XposedModule implements HookApi {
             features.add(new Feature("comment translation",
                     settingsManager::isAiCommentTranslationEnabled,
                     () -> new CommentTranslationHooks(this, classLoader).install()));
+            features.add(new Feature("folded comments",
+                    settingsManager::isFoldedCommentsEnabled,
+                    () -> new FoldedCommentHooks(this, classLoader, moss).install()));
             features.add(new Feature("AI subtitle",
                     settingsManager::isAiSubtitleEnabled,
                     () -> new AiSubtitleHooks(this, classLoader, moss).install()));
@@ -419,6 +423,11 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     @Override
     public boolean isStoryAccurateSeekEnabled() {
         return settingsManager.isStoryAccurateSeekEnabled();
+    }
+
+    @Override
+    public boolean isFoldedCommentsEnabled() {
+        return settingsManager.isFoldedCommentsEnabled();
     }
 
     @Override

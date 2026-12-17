@@ -55,6 +55,8 @@ public interface HookApi {
 
     boolean isStoryAccurateSeekEnabled();
 
+    boolean isFoldedCommentsEnabled();
+
     boolean isVerboseLoggingEnabled();
 
     /**

@@ -12,6 +12,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_ARTICLE_FI
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_AUDIO_VIDEO_SYNC_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_COMMENT_IP_LOCATION_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DYNAMIC_ARTICLE_FIX_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_FOLDED_COMMENTS_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PAID_EMOTICON_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PLAYBACK_ROUTE_SWITCH_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PROFILE_IP_LOCATION_ENABLED;
@@ -304,6 +305,15 @@ final class SettingsUiHooks {
                                 addPreference, setKey, setTitle, setSummary,
                                 setPersistent, setOrder,
                                 setOnPreferenceChangeListener, setChecked);
+                        addSwitch(repairCategory, switchConstructor,
+                                KEY_FOLDED_COMMENTS_ENABLED,
+                                "显示折叠评论",
+                                "评论列表到底后继续加载被折叠的评论",
+                                settings.isFoldedCommentsEnabled(), 10,
+                                changeListenerClass, context,
+                                addPreference, setKey, setTitle, setSummary,
+                                setPersistent, setOrder,
+                                setOnPreferenceChangeListener, setChecked);
                         Object enhanceCategory = createCategory(
                                 context, categoryConstructor, categoryTitleLayout,
                                 "增强", 1, setTitle, setLayoutResource, setOrder);
@@ -416,6 +426,7 @@ final class SettingsUiHooks {
                                 + settings.isStoryPlaybackRecoveryEnabled()
                                 + " playbackRouteSwitch=" + settings.isPlaybackRouteSwitchEnabled()
                                 + " storyAccurateSeek=" + settings.isStoryAccurateSeekEnabled()
+                                + " foldedComments=" + settings.isFoldedCommentsEnabled()
                                 + " verboseLogging=" + settings.isVerboseLoggingEnabled());
                         return null;
                     } catch (Throwable throwable) {

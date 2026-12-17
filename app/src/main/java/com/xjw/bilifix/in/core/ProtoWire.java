@@ -1,0 +1,152 @@
+package com.xjw.bilifix.in.core;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+
+/** Minimal protobuf wire reader and writer for messages the host has no class for. */
+public final class ProtoWire {
+    public static final int VARINT = 0;
+    public static final int LENGTH_DELIMITED = 2;
+
+    private ProtoWire() {
+    }
+
+    /** Returns the first varint {@code field} of {@code message}, or {@code defaultValue}. */
+    public static int readVarintField(byte[] message, int expectedField, int defaultValue) {
+        Reader reader = new Reader(message);
+        while (reader.hasRemaining()) {
+            int tag = reader.readTag();
+            if (tag == 0) {
+                break;
+            }
+            int field = tag >>> 3;
+            int wireType = tag & 7;
+            if (field == expectedField && wireType == VARINT) {
+                return Reader.checkedInt(reader.readVarint());
+            }
+            reader.skipField(wireType);
+        }
+        return defaultValue;
+    }
+
+    /** Writes a varint field; zero is omitted, as proto3 does. */
+    public static void writeVarintField(ByteArrayOutputStream output, int field, long value) {
+        if (value != 0) {
+            writeTag(output, field, VARINT);
+            writeVarint(output, value);
+        }
+    }
+
+    /** Writes a string field; empty strings are omitted, as proto3 does. */
+    public static void writeStringField(ByteArrayOutputStream output, int field, String value) {
+        if (value != null && !value.isEmpty()) {
+            writeBytesField(output, field, value.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    public static void writeBytesField(ByteArrayOutputStream output, int field, byte[] value) {
+        writeTag(output, field, LENGTH_DELIMITED);
+        writeBytes(output, value);
+    }
+
+    public static void writeTag(ByteArrayOutputStream output, int field, int wireType) {
+        writeVarint(output, ((long) field << 3) | wireType);
+    }
+
+    public static void writeBytes(ByteArrayOutputStream output, byte[] bytes) {
+        writeVarint(output, bytes.length);
+        output.write(bytes, 0, bytes.length);
+    }
+
+    public static void writeVarint(ByteArrayOutputStream output, long value) {
+        long remaining = value;
+        while ((remaining & ~0x7fL) != 0) {
+            output.write(((int) remaining & 0x7f) | 0x80);
+            remaining >>>= 7;
+        }
+        output.write((int) remaining);
+    }
+
+    public static final class Reader {
+        private final byte[] bytes;
+        private int position;
+
+        public Reader(byte[] bytes) {
+            this.bytes = bytes == null ? new byte[0] : bytes;
+        }
+
+        public boolean hasRemaining() {
+            return position < bytes.length;
+        }
+
+        public int readTag() {
+            return hasRemaining() ? checkedInt(readVarint()) : 0;
+        }
+
+        public long readVarint() {
+            long value = 0;
+            for (int shift = 0; shift < 64; shift += 7) {
+                require(1);
+                int current = bytes[position++] & 0xff;
+                value |= (long) (current & 0x7f) << shift;
+                if ((current & 0x80) == 0) {
+                    return value;
+                }
+            }
+            throw new IllegalArgumentException("malformed protobuf varint");
+        }
+
+        public byte[] readBytes() {
+            int length = checkedInt(readVarint());
+            require(length);
+            byte[] result = new byte[length];
+            System.arraycopy(bytes, position, result, 0, length);
+            position += length;
+            return result;
+        }
+
+        public String readString() {
+            return new String(readBytes(), StandardCharsets.UTF_8);
+        }
+
+        public void skipField(int wireType) {
+            switch (wireType) {
+                case 0:
+                    readVarint();
+                    return;
+                case 1:
+                    skip(8);
+                    return;
+                case 2:
+                    skip(checkedInt(readVarint()));
+                    return;
+                case 5:
+                    skip(4);
+                    return;
+                default:
+                    throw new IllegalArgumentException(
+                            "unsupported protobuf wire type: " + wireType);
+            }
+        }
+
+        private void skip(int count) {
+            require(count);
+            position += count;
+        }
+
+        private void require(int count) {
+            if (count < 0 || position + count > bytes.length) {
+                throw new IllegalArgumentException(
+                        "truncated protobuf: position=" + position
+                                + " count=" + count + " size=" + bytes.length);
+            }
+        }
+
+        static int checkedInt(long value) {
+            if (value < 0 || value > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("protobuf length out of range: " + value);
+            }
+            return (int) value;
+        }
+    }
+}

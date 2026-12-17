@@ -12,6 +12,7 @@ import android.widget.Toast;
 import com.xjw.bilifix.in.R;
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.HostApplication;
+import com.xjw.bilifix.in.core.ProtoWire;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
@@ -675,7 +676,7 @@ public final class CommentTranslationHooks {
         Runnable worker = () -> {
             try {
                 MossTranslationClient client = getOrCreateTranslationClient();
-                ProtoWire.TranslationPayload payload = client.translate(
+                TranslateReplyCodec.TranslationPayload payload = client.translate(
                         context.type, context.oid, context.rpid);
                 String translated = payload.message == null
                         ? null : payload.message.trim();
