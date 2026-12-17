@@ -22,6 +22,7 @@ import io.github.libxposed.api.XposedModule;
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.HostVersion;
+import com.xjw.bilifix.in.core.IjkOptionHub;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.RestHookHub;
 import com.xjw.bilifix.in.feature.article.ArticleHooks;
@@ -57,6 +58,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     private volatile ClassLoader hostClassLoader;
     private volatile MossHookHub mossHub;
     private volatile RestHookHub restHub;
+    private volatile IjkOptionHub ijkOptionHub;
 
     private volatile String processName = "unknown";
 
@@ -110,6 +112,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         hostClassLoader = classLoader;
         mossHub = new MossHookHub(this, classLoader);
         restHub = new RestHookHub(this, classLoader);
+        ijkOptionHub = new IjkOptionHub(this, classLoader);
         registerFeatures(mainProcess);
         if (mainProcess) {
             settingsManager.installUiHooks(classLoader);
@@ -125,6 +128,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         ClassLoader classLoader = hostClassLoader;
         MossHookHub moss = mossHub;
         RestHookHub rest = restHub;
+        IjkOptionHub ijkOptions = ijkOptionHub;
         features.add(new Feature("WebView theme",
                 () -> settingsManager.isRelationFixEnabled()
                         || settingsManager.isWalletFixEnabled(),
@@ -147,7 +151,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         if (mainProcess) {
             features.add(new Feature("audio/video sync",
                     settingsManager::isAudioVideoSyncEnabled,
-                    () -> new AudioVideoSyncHooks(this, classLoader).install()));
+                    () -> new AudioVideoSyncHooks(this, ijkOptions).install()));
             features.add(new Feature("Story playback recovery",
                     settingsManager::isStoryPlaybackRecoveryEnabled,
                     () -> new StoryPlaybackRecoveryHooks(this, classLoader).install()));
@@ -156,7 +160,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
                     () -> new PlaybackRouteHooks(this, classLoader).install()));
             features.add(new Feature("Story accurate seek",
                     settingsManager::isStoryAccurateSeekEnabled,
-                    () -> new StoryAccurateSeekHooks(this, classLoader).install()));
+                    () -> new StoryAccurateSeekHooks(this, classLoader, ijkOptions).install()));
             features.add(new Feature("dynamic article",
                     settingsManager::isDynamicArticleFixEnabled,
                     () -> new DynamicArticleIdentityHooks(this, classLoader, moss).install()));
@@ -213,6 +217,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         }
         mossHub.install();
         restHub.install();
+        ijkOptionHub.install();
         info("feature installation pass finished: reason=" + reason
                 + " features=" + featuresInstalled
                 + " hooksAdded=" + (hookHandles.size() - installedBefore)

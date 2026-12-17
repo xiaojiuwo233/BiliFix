@@ -3,32 +3,26 @@ package com.xjw.bilifix.in.feature.player;
 import android.os.Bundle;
 
 import com.xjw.bilifix.in.core.HookApi;
-
-import java.lang.reflect.Method;
+import com.xjw.bilifix.in.core.IjkOptionHub;
 
 /** Uses AudioTrack's measured output latency when preparing IJK players. */
 public final class AudioVideoSyncHooks {
     private final HookApi module;
-    private final ClassLoader classLoader;
+    private final IjkOptionHub optionHub;
 
-    public AudioVideoSyncHooks(HookApi module, ClassLoader classLoader) {
+    public AudioVideoSyncHooks(HookApi module, IjkOptionHub optionHub) {
         this.module = module;
-        this.classLoader = classLoader;
+        this.optionHub = optionHub;
     }
 
-    public void install() throws ReflectiveOperationException {
-        Class<?> proxy = module.load(classLoader,
-                "tv.danmaku.ijk.media.player.IIjkMediaPlayerItem$Stub$Proxy");
-        Method options = module.declaredMethod(proxy, "setOptionBundle", int.class, Bundle.class);
-        module.addHook("IJK dynamic audio latency", options, chain -> {
-            if (!module.isAudioVideoSyncEnabled() || (Integer) chain.getArg(0) != 3) {
-                return chain.proceed();
+    public void install() {
+        optionHub.addRewriter(IjkOptionHub.PLAYER_OPTIONS, options -> {
+            if (!module.isAudioVideoSyncEnabled()) {
+                return null;
             }
-            Bundle adjusted = new Bundle((Bundle) chain.getArg(1));
+            Bundle adjusted = new Bundle(options);
             adjusted.putLong("enable-dynamic-audio-latency", 1L);
-            Object[] args = chain.getArgs().toArray();
-            args[1] = adjusted;
-            return chain.proceed(args);
+            return adjusted;
         });
     }
 }

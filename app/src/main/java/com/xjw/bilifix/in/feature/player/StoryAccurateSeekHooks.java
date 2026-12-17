@@ -1,18 +1,27 @@
 package com.xjw.bilifix.in.feature.player;
 
+import android.os.Bundle;
+
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.IjkOptionHub;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /** Seeks Story videos to the chosen position instead of the keyframe IJK snaps to. */
 public final class StoryAccurateSeekHooks {
+    private static final String TIMEOUT_OPTION = "accurate-seek-timeout";
+    private static final long HOST_STORY_TIMEOUT_MS = 50L;
+    private static final long STORY_TIMEOUT_MS = 1000L;
+
     private final HookApi module;
     private final ClassLoader classLoader;
+    private final IjkOptionHub optionHub;
 
-    public StoryAccurateSeekHooks(HookApi module, ClassLoader classLoader) {
+    public StoryAccurateSeekHooks(HookApi module, ClassLoader classLoader, IjkOptionHub optionHub) {
         this.module = module;
         this.classLoader = classLoader;
+        this.optionHub = optionHub;
     }
 
     public void install() throws ReflectiveOperationException {
@@ -47,6 +56,17 @@ public final class StoryAccurateSeekHooks {
             Object[] args = chain.getArgs().toArray();
             args[1] = true;
             return chain.proceed(args);
+        });
+        // IJK's own reseeks (stream switches) still use the item timeout; bounded, unlike user seeks.
+        optionHub.addRewriter(IjkOptionHub.ITEM_OPTIONS, options -> {
+            if (!module.isStoryAccurateSeekEnabled()
+                    || options.getLong("is_story", 0L) != 1L
+                    || options.getLong(TIMEOUT_OPTION, -1L) != HOST_STORY_TIMEOUT_MS) {
+                return null;
+            }
+            Bundle adjusted = new Bundle(options);
+            adjusted.putLong(TIMEOUT_OPTION, STORY_TIMEOUT_MS);
+            return adjusted;
         });
     }
 
