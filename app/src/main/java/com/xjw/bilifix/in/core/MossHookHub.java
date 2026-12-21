@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -112,6 +114,7 @@ public final class MossHookHub {
             Collections.synchronizedMap(new WeakHashMap<>());
     private final Set<String> installedGroups = new HashSet<>();
     private volatile Method descriptorName;
+    private MossTransportHooks transport;
 
     public MossHookHub(HookApi module, ClassLoader classLoader) {
         this.module = module;
@@ -144,6 +147,15 @@ public final class MossHookHub {
         okHttpScopes.computeIfAbsent(part, key -> new CopyOnWriteArrayList<>()).add(scope);
     }
 
+    /** Matches a gRPC method name or its OkHttp URL after the host has built all headers. */
+    public synchronized void addOutgoingHeaderRewriter(BooleanSupplier enabled,
+            Predicate<String> matches, MossTransportHooks.Rewriter rewriter) {
+        if (transport == null) {
+            transport = new MossTransportHooks(module, classLoader);
+        }
+        transport.add(enabled, matches, rewriter);
+    }
+
     public synchronized void install() {
         int before = installedGroups.size();
         if (!unaryCallScopes.isEmpty()) {
@@ -160,6 +172,10 @@ public final class MossHookHub {
         for (String part : headerPopulateListeners.keySet()) {
             installGroup("Moss gRPC header populate [" + part + "]",
                     () -> installHeaderPopulateHooks(part));
+        }
+        if (transport != null) {
+            installGroup("Moss gRPC outgoing headers", transport::installGrpc);
+            installGroup("Moss OkHttp outgoing headers", () -> transport.registerOkHttp(this));
         }
         for (String part : okHttpScopes.keySet()) {
             installGroup("Moss OkHttp intercept [" + part + "]",

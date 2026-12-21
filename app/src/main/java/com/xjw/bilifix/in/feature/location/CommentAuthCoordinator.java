@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.HostApplication;
+import com.xjw.bilifix.in.core.MossTransportHooks;
 
 import java.lang.reflect.Method;
 import java.util.Objects;

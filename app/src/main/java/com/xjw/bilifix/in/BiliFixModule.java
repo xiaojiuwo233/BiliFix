@@ -33,6 +33,7 @@ import com.xjw.bilifix.in.feature.compat.CompatFeatureHooks;
 import com.xjw.bilifix.in.feature.emoticon.PaidEmoticonHooks;
 import com.xjw.bilifix.in.feature.feed.DomesticFeedHooks;
 import com.xjw.bilifix.in.feature.location.IpLocationHooks;
+import com.xjw.bilifix.in.feature.message.OfficialMessageHooks;
 import com.xjw.bilifix.in.feature.player.AudioVideoSyncHooks;
 import com.xjw.bilifix.in.feature.player.PlaybackRouteHooks;
 import com.xjw.bilifix.in.feature.player.StoryAccurateSeekHooks;
@@ -173,6 +174,9 @@ public final class BiliFixModule extends XposedModule implements HookApi {
             features.add(new Feature("domestic feed",
                     settingsManager::isDomesticFeedEnabled,
                     () -> new DomesticFeedHooks(this, classLoader, rest).install()));
+            features.add(new Feature("official messages",
+                    settingsManager::isOfficialMessageFixEnabled,
+                    () -> new OfficialMessageHooks(this, classLoader, moss).install()));
             features.add(new Feature("AI subtitle",
                     settingsManager::isAiSubtitleEnabled,
                     () -> new AiSubtitleHooks(this, classLoader, moss).install()));
@@ -442,6 +446,11 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     @Override
     public boolean isDomesticFeedEnabled() {
         return settingsManager.isDomesticFeedEnabled();
+    }
+
+    @Override
+    public boolean isOfficialMessageFixEnabled() {
+        return settingsManager.isOfficialMessageFixEnabled();
     }
 
     @Override

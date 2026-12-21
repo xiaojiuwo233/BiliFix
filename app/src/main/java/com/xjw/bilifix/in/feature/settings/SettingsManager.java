@@ -72,6 +72,8 @@ public final class SettingsManager {
             "bilifix_folded_comments_enabled";
     static final String KEY_DOMESTIC_FEED_ENABLED =
             "bilifix_domestic_feed_enabled";
+    static final String KEY_OFFICIAL_MESSAGE_FIX_ENABLED =
+            "bilifix_official_message_fix_enabled";
     static final String KEY_VERBOSE_LOGGING_ENABLED =
             "bilifix_verbose_logging_enabled";
     static final String KEY_SETTINGS_ENTRY = "bilifix_settings_entry";
@@ -368,6 +370,10 @@ public final class SettingsManager {
         return state.domesticFeed;
     }
 
+    public boolean isOfficialMessageFixEnabled() {
+        return state.officialMessageFix;
+    }
+
     public boolean isVerboseLoggingEnabled() {
         return state.verboseLogging;
     }
@@ -392,6 +398,7 @@ public final class SettingsManager {
         final boolean storyAccurateSeek;
         final boolean foldedComments;
         final boolean domesticFeed;
+        final boolean officialMessageFix;
         final boolean verboseLogging;
 
         Snapshot(
@@ -413,6 +420,7 @@ public final class SettingsManager {
                 boolean storyAccurateSeek,
                 boolean foldedComments,
                 boolean domesticFeed,
+                boolean officialMessageFix,
                 boolean verboseLogging) {
             this.articleFix = articleFix;
             this.dynamicArticleFix = dynamicArticleFix;
@@ -432,6 +440,7 @@ public final class SettingsManager {
             this.storyAccurateSeek = storyAccurateSeek;
             this.foldedComments = foldedComments;
             this.domesticFeed = domesticFeed;
+            this.officialMessageFix = officialMessageFix;
             this.verboseLogging = verboseLogging;
         }
 
@@ -443,7 +452,7 @@ public final class SettingsManager {
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
                     DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED,
-                    DEFAULT_FEATURE_ENABLED);
+                    DEFAULT_FEATURE_ENABLED, DEFAULT_FEATURE_ENABLED);
         }
 
         static Snapshot fromPreferences(SharedPreferences preferences) {
@@ -485,6 +494,8 @@ public final class SettingsManager {
                     preferences.getBoolean(
                             KEY_DOMESTIC_FEED_ENABLED, DEFAULT_FEATURE_ENABLED),
                     preferences.getBoolean(
+                            KEY_OFFICIAL_MESSAGE_FIX_ENABLED, DEFAULT_FEATURE_ENABLED),
+                    preferences.getBoolean(
                             KEY_VERBOSE_LOGGING_ENABLED, DEFAULT_FEATURE_ENABLED));
         }
 
@@ -508,6 +519,7 @@ public final class SettingsManager {
                     valueOf(values, KEY_STORY_ACCURATE_SEEK_ENABLED),
                     valueOf(values, KEY_FOLDED_COMMENTS_ENABLED),
                     valueOf(values, KEY_DOMESTIC_FEED_ENABLED),
+                    valueOf(values, KEY_OFFICIAL_MESSAGE_FIX_ENABLED),
                     valueOf(values, KEY_VERBOSE_LOGGING_ENABLED));
         }
 
@@ -556,6 +568,8 @@ public final class SettingsManager {
                     intent.getBooleanExtra(
                             KEY_DOMESTIC_FEED_ENABLED, fallback.domesticFeed),
                     intent.getBooleanExtra(
+                            KEY_OFFICIAL_MESSAGE_FIX_ENABLED, fallback.officialMessageFix),
+                    intent.getBooleanExtra(
                             KEY_VERBOSE_LOGGING_ENABLED, fallback.verboseLogging));
         }
 
@@ -580,6 +594,7 @@ public final class SettingsManager {
                     .putExtra(KEY_STORY_ACCURATE_SEEK_ENABLED, storyAccurateSeek)
                     .putExtra(KEY_FOLDED_COMMENTS_ENABLED, foldedComments)
                     .putExtra(KEY_DOMESTIC_FEED_ENABLED, domesticFeed)
+                    .putExtra(KEY_OFFICIAL_MESSAGE_FIX_ENABLED, officialMessageFix)
                     .putExtra(KEY_VERBOSE_LOGGING_ENABLED, verboseLogging);
         }
 
@@ -602,6 +617,7 @@ public final class SettingsManager {
                     && storyAccurateSeek == other.storyAccurateSeek
                     && foldedComments == other.foldedComments
                     && domesticFeed == other.domesticFeed
+                    && officialMessageFix == other.officialMessageFix
                     && verboseLogging == other.verboseLogging;
         }
 
@@ -626,6 +642,7 @@ public final class SettingsManager {
                     + " storyAccurateSeek=" + storyAccurateSeek
                     + " foldedComments=" + foldedComments
                     + " domesticFeed=" + domesticFeed
+                    + " officialMessageFix=" + officialMessageFix
                     + " verboseLogging=" + verboseLogging;
         }
     }

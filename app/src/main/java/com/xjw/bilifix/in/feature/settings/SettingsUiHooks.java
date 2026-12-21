@@ -15,6 +15,7 @@ import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_COMMENT_IP
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DOMESTIC_FEED_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_DYNAMIC_ARTICLE_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_FOLDED_COMMENTS_ENABLED;
+import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_OFFICIAL_MESSAGE_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PAID_EMOTICON_FIX_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PLAYBACK_ROUTE_SWITCH_ENABLED;
 import static com.xjw.bilifix.in.feature.settings.SettingsManager.KEY_PROFILE_IP_LOCATION_ENABLED;
@@ -326,6 +327,15 @@ final class SettingsUiHooks {
                                 addPreference, setKey, setTitle, setSummary,
                                 setPersistent, setOrder,
                                 setOnPreferenceChangeListener, setChecked);
+                        addSwitch(repairCategory, switchConstructor,
+                                KEY_OFFICIAL_MESSAGE_FIX_ENABLED,
+                                "修复消息中心",
+                                "修复服务通知等消息加载异常，补全部分消息通道",
+                                settings.isOfficialMessageFixEnabled(), 11,
+                                changeListenerClass, context,
+                                addPreference, setKey, setTitle, setSummary,
+                                setPersistent, setOrder,
+                                setOnPreferenceChangeListener, setChecked);
                         Object enhanceCategory = createCategory(
                                 context, categoryConstructor, categoryTitleLayout,
                                 "增强", 1, setTitle, setLayoutResource, setOrder);
@@ -387,7 +397,7 @@ final class SettingsUiHooks {
                         addSwitch(enhanceCategory, switchConstructor,
                                 KEY_DOMESTIC_FEED_ENABLED,
                                 "使用国内版推荐",
-                                "首页推荐从国内版拉取，意义未知",
+                                "尝试从国内版拉取首页推荐，意义不明",
                                 settings.isDomesticFeedEnabled(), 6,
                                 changeListenerClass, context,
                                 addPreference, setKey, setTitle, setSummary,
@@ -460,6 +470,7 @@ final class SettingsUiHooks {
                                 + " storyAccurateSeek=" + settings.isStoryAccurateSeekEnabled()
                                 + " foldedComments=" + settings.isFoldedCommentsEnabled()
                                 + " domesticFeed=" + settings.isDomesticFeedEnabled()
+                                + " officialMessageFix=" + settings.isOfficialMessageFixEnabled()
                                 + " verboseLogging=" + settings.isVerboseLoggingEnabled());
                         return null;
                     } catch (Throwable throwable) {

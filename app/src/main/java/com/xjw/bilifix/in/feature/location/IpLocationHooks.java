@@ -7,6 +7,7 @@ import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.HookApi.ThrowingSupplier;
 import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.MossHookHub;
+import com.xjw.bilifix.in.core.MossTransportHooks;
 import com.xjw.bilifix.in.core.RestHookHub;
 
 import java.lang.reflect.Field;
@@ -283,7 +284,7 @@ public final class IpLocationHooks {
                 () -> installEncodedMossHeaderHooks(
                         metadataFactoryClass, metadata, device, fawkes));
 
-        MossTransportHooks transport = new MossTransportHooks(module, classLoader,
+        mossHub.addOutgoingHeaderRewriter(module::isCommentIpLocationEnabled,
                 IpLocationHooks::isCommentReadRpc, (source, headers) ->
                 withScope(ScopeKind.COMMENT_RPC, source, () -> {
                     rewriteOutgoingHeader(headers, "x-bili-metadata-bin", metadataIdentity, source);
@@ -294,9 +295,6 @@ public final class IpLocationHooks {
                     }
                     return null;
                 }));
-        module.installGroup("gRPC outgoing header check", transport::installGrpc);
-        module.installGroup("OkHttp outgoing header check",
-                () -> transport.registerOkHttp(mossHub));
     }
 
     private void registerMossGrpcHeaderRewrites(

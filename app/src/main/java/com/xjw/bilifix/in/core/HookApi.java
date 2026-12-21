@@ -59,6 +59,8 @@ public interface HookApi {
 
     boolean isDomesticFeedEnabled();
 
+    boolean isOfficialMessageFixEnabled();
+
     boolean isVerboseLoggingEnabled();
 
     /**
