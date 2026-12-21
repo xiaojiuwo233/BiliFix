@@ -1,5 +1,6 @@
 package com.xjw.bilifix.in.feature.settings;
 
+import static com.xjw.bilifix.in.core.ModuleConstants.MODULE_PACKAGE;
 import static com.xjw.bilifix.in.core.ModuleConstants.PROJECT_URL;
 
 import android.net.Uri;
@@ -11,7 +12,11 @@ import android.util.Xml;
 import com.xjw.bilifix.in.BuildConfig;
 import com.xjw.bilifix.in.core.HookApi;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -19,51 +24,60 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Finds the newest white-build release on GitHub, ignoring the b6 line for the new host. */
+/** Checks white builds on GitHub, with the LSPosed module repository as a second source. */
 final class UpdateChecker {
     // White builds are tagged "<versionCode>-<versionName>"; b6 tags carry unrelated codes.
     private static final Pattern WHITE_TAG = Pattern.compile("(\\d{1,9})-(\\d+(?:\\.\\d+)+)");
-    // The releases feed is not subject to the REST API's 60 requests per hour limit.
-    private static final String FEED_URL = PROJECT_URL + "/releases.atom";
-    private static final int TIMEOUT_MS = 8000;
+    private static final String MODULE_URL = "https://modules.lsposed.org/module/" + MODULE_PACKAGE;
+    private static final int TIMEOUT_MS = 4000;
     private static final int MAX_FEED_BYTES = 512 * 1024;
     private static final long CACHE_MS = 10 * 60 * 1000L;
+    private static final long RETRY_MS = 60_000L;
 
     static final class Release {
         final int versionCode;
         final String versionName;
         final String tag;
         final String notesHtml;
+        final boolean fromRepo;
 
-        Release(int versionCode, String versionName, String tag, String notesHtml) {
+        Release(int versionCode, String versionName, String tag, String notesHtml, boolean fromRepo) {
             this.versionCode = versionCode;
             this.versionName = versionName;
             this.tag = tag;
             this.notesHtml = notesHtml;
+            this.fromRepo = fromRepo;
         }
 
         boolean isNewer() {
             return versionCode > BuildConfig.VERSION_CODE;
         }
 
-        /** The asset name the CI gives white builds. */
         String apkUrl() {
+            if (fromRepo) {
+                // Let the repository serve a fresh signed link without going back through GitHub.
+                return MODULE_URL + "/#releases";
+            }
             return PROJECT_URL + "/releases/download/" + Uri.encode(tag)
                     + "/BiliFix-White-" + versionName + "-" + versionCode + ".apk";
         }
     }
 
-    /** Runs on the main thread; latest is null when no white release was found. */
+    /** Runs on the main thread with either a white release or the last failure. */
     interface Callback {
         void onResult(Release latest, Throwable failure);
     }
 
     private final HookApi module;
+    private final Source github = new Source("GitHub", PROJECT_URL + "/releases.atom");
+    private final Source repo = new Source("LSPosed", MODULE_URL + ".json");
+    private long preferRepoUntil;
     private final List<Callback> waiting = new ArrayList<>();
     private Handler mainHandler;
     private boolean running;
@@ -97,10 +111,31 @@ final class UpdateChecker {
     private void run() {
         Release latest = null;
         Throwable failure = null;
-        try {
-            latest = fetchLatest();
-        } catch (Throwable throwable) {
-            failure = throwable;
+        boolean repoFirst = SystemClock.elapsedRealtime() < preferRepoUntil;
+        Source[] order = repoFirst ? new Source[]{repo, github} : new Source[]{github, repo};
+        for (Source source : order) {
+            try {
+                byte[] data = source.read();
+                latest = source == github ? parseLatest(data) : parseRepo(data);
+                if (latest == null) {
+                    throw new IOException("no white release");
+                }
+                if (source == github) {
+                    preferRepoUntil = 0;
+                } else if (!repoFirst) {
+                    preferRepoUntil = SystemClock.elapsedRealtime() + RETRY_MS;
+                }
+                failure = null;
+                break;
+            } catch (Throwable error) {
+                failure = error;
+                module.warn("update check failed: source=" + source.name
+                        + (source.status > 0 ? " HTTP " + source.status : "")
+                        + " " + error.getClass().getSimpleName());
+                if (!(error instanceof Exception)) {
+                    break;
+                }
+            }
         }
         List<Callback> callbacks;
         synchronized (this) {
@@ -112,11 +147,9 @@ final class UpdateChecker {
             waiting.clear();
             running = false;
         }
-        if (failure != null) {
-            module.warn("update check failed: " + failure);
-        } else {
+        if (failure == null) {
             module.info("update check finished: current=" + BuildConfig.VERSION_CODE
-                    + " latest=" + (latest != null ? latest.tag : "none"));
+                    + " latest=" + latest.tag + " source=" + (latest.fromRepo ? repo : github).name);
         }
         Release release = latest;
         Throwable error = failure;
@@ -127,21 +160,42 @@ final class UpdateChecker {
         });
     }
 
-    private static Release fetchLatest() throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(FEED_URL).openConnection();
-        connection.setConnectTimeout(TIMEOUT_MS);
-        connection.setReadTimeout(TIMEOUT_MS);
-        connection.setRequestProperty("User-Agent", "BiliFix/" + BuildConfig.VERSION_NAME);
-        try {
-            int status = connection.getResponseCode();
-            if (status != HttpURLConnection.HTTP_OK) {
-                throw new IOException("HTTP " + status);
+    /** Accessed only by the single check thread. */
+    private static final class Source {
+        final String name;
+        final String url;
+        private long limitedUntil;
+        private int status;
+
+        Source(String name, String url) {
+            this.name = name;
+            this.url = url;
+        }
+
+        byte[] read() throws IOException {
+            if (SystemClock.elapsedRealtime() < limitedUntil) {
+                throw new IOException("rate limited");
             }
-            try (InputStream input = connection.getInputStream()) {
-                return parseLatest(readLimited(input));
+            status = 0;
+            HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+            connection.setConnectTimeout(TIMEOUT_MS);
+            connection.setReadTimeout(TIMEOUT_MS);
+            connection.setRequestProperty("User-Agent", "BiliFix/" + BuildConfig.VERSION_NAME);
+            try {
+                status = connection.getResponseCode();
+                if (status == 429) {
+                    int seconds = connection.getHeaderFieldInt("Retry-After", 60);
+                    limitedUntil = SystemClock.elapsedRealtime() + Math.max(1, seconds) * 1000L;
+                }
+                if (status != HttpURLConnection.HTTP_OK) {
+                    throw new IOException("HTTP " + status);
+                }
+                try (InputStream input = connection.getInputStream()) {
+                    return readLimited(input);
+                }
+            } finally {
+                connection.disconnect();
             }
-        } finally {
-            connection.disconnect();
         }
     }
 
@@ -158,7 +212,7 @@ final class UpdateChecker {
         return output.toByteArray();
     }
 
-    private static Release parseLatest(byte[] feed) throws Exception {
+    private static Release parseLatest(byte[] feed) throws IOException, XmlPullParserException {
         XmlPullParser parser = Xml.newPullParser();
         parser.setInput(new ByteArrayInputStream(feed), "UTF-8");
         Release best = null;
@@ -180,7 +234,11 @@ final class UpdateChecker {
                 }
             } else if (event == XmlPullParser.END_TAG && "entry".equals(parser.getName())) {
                 inEntry = false;
-                Release release = toRelease(link, notes);
+                if (link == null) {
+                    continue;
+                }
+                String tag = Uri.decode(link.substring(link.lastIndexOf('/') + 1));
+                Release release = toRelease(tag, notes, false);
                 if (release != null && (best == null || release.versionCode > best.versionCode)) {
                     best = release;
                 }
@@ -189,16 +247,29 @@ final class UpdateChecker {
         return best;
     }
 
-    private static Release toRelease(String link, String notes) {
-        if (link == null) {
+    private static Release parseRepo(byte[] data) throws JSONException {
+        JSONObject module = new JSONObject(new String(data, StandardCharsets.UTF_8));
+        if (!MODULE_PACKAGE.equals(module.getString("name"))) {
             return null;
         }
-        String tag = Uri.decode(link.substring(link.lastIndexOf('/') + 1));
+        String tag = module.getString("latestRelease");
+        JSONArray releases = module.getJSONArray("releases");
+        for (int i = 0; i < releases.length(); i++) {
+            JSONObject release = releases.getJSONObject(i);
+            if (tag.equals(release.getString("tagName"))
+                    && !release.getBoolean("isDraft") && !release.getBoolean("isPrerelease")) {
+                return toRelease(tag, release.optString("descriptionHTML"), true);
+            }
+        }
+        return null;
+    }
+
+    private static Release toRelease(String tag, String notes, boolean fromRepo) {
         Matcher matcher = WHITE_TAG.matcher(tag);
         if (!matcher.matches()) {
             return null;
         }
         return new Release(Integer.parseInt(matcher.group(1)), matcher.group(2), tag,
-                notes != null ? notes : "");
+                notes != null ? notes : "", fromRepo);
     }
 }
