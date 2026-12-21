@@ -19,10 +19,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -47,8 +45,8 @@ public final class CommentTranslationHooks {
     private final ClassLoader classLoader;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ThreadLocal<LongPressContext> pendingLongPress = new ThreadLocal<>();
-    private final Map<Object, LongPressContext> injectedMenuItems =
-            Collections.synchronizedMap(new WeakHashMap<>());
+    // Main thread only. Host menu items are equal by value, so ours is matched by identity.
+    private LongPressContext menuContext;
     private final Map<Long, WeakReference<TextView>> boundViews =
             HookApi.boundedMap(MAX_BOUND_VIEW_ENTRIES);
     private final Map<Long, Integer> serverSwitches = HookApi.boundedMap(2048);
@@ -68,8 +66,7 @@ public final class CommentTranslationHooks {
             });
 
     private volatile Constructor<?> menuItemConstructor;
-    private volatile Object copyAction;
-    private volatile Method menuItemGetTitle;
+    private volatile Class<?> menuActionClass;
     private volatile Method commentGetId;
     private volatile Method commentGetOid;
     private volatile Method commentGetType;
@@ -117,13 +114,9 @@ public final class CommentTranslationHooks {
         Class<?> richTextClass = commentGetContent.getReturnType();
         richTextGetRaw = resolveNoArgMethod(
                 richTextClass, String.class, "getRaw", "d");
-        menuItemGetTitle = resolveNoArgMethod(
-                menuItemClass, String.class, "getTitle", "d");
         menuItemConstructor = menuItemClass.getConstructor(
                 actionClass, String.class, String.class);
-        @SuppressWarnings({"rawtypes", "unchecked"})
-        Object action = Enum.valueOf((Class<? extends Enum>) actionClass, "COPY");
-        copyAction = action;
+        menuActionClass = actionClass;
 
         Class<?> legacyTextClass = module.load(
                 classLoader, "com.bilibili.app.comment3.ui.widget.ExpandableTextView");
@@ -338,98 +331,77 @@ public final class CommentTranslationHooks {
                 classLoader, "com.bilibili.app.comment3.data.state.ThemeMode");
         Method configureItems = module.declaredMethod(
                 dialogClass, "Gx", List.class, themeModeClass);
-        module.addHook("comment translation long-press menu injection", configureItems,
-                chain -> {
-                    LongPressContext context = pendingLongPress.get();
-                    if (context == null || !(chain.getArg(0) instanceof List)) {
-                        return chain.proceed();
-                    }
-                    try {
-                        @SuppressWarnings("unchecked")
-                        List<Object> original = (List<Object>) chain.getArg(0);
-                        List<Object> replacement = new ArrayList<>(original);
-                        TranslationState state = stateFor(context.rpid);
-                        ViewDisplayState displayState = viewDisplayStateFor(
-                                context.view.get(), context.rpid, context.rawText);
-                        String title = state.loading.get()
-                                ? TITLE_TRANSLATING
-                                : displayState != null && displayState.showingTranslation
-                                ? TITLE_SHOW_ORIGIN : TITLE_TRANSLATE;
-                        Object item = menuItemConstructor.newInstance(
-                                copyAction, title, null);
-                        replacement.add(item);
-                        injectedMenuItems.put(item, context);
-                        Object[] args = chain.getArgs().toArray();
-                        args[0] = replacement;
-                        module.info("comment translation menu item injected: rpid="
-                                + context.rpid + " title=" + title
-                                + " originalItems=" + original.size());
-                        return chain.proceed(args);
-                    } catch (Throwable throwable) {
-                        module.error("comment translation menu injection failed", throwable);
-                        return chain.proceed();
-                    }
-                });
-
         Class<?> holderClass = module.load(
                 classLoader, "com.bilibili.app.comment3.ui.widget.menu.c");
-        Class<?> callbackClass = module.load(classLoader, "sf3.l");
-        Class<?> menuItemClass = module.load(
-                classLoader, "com.bilibili.app.comment3.data.model.CommentItem$MenuItem");
-        Method click = module.declaredMethod(
-                holderClass, "K3", callbackClass, menuItemClass, View.class);
-        Method bindRow = module.declaredMethod(
-                holderClass, "J3", menuItemClass, callbackClass);
+        Method bindRow = module.declaredMethod(holderClass, "J3",
+                module.load(classLoader,
+                        "com.bilibili.app.comment3.data.model.CommentItem$MenuItem"),
+                module.load(classLoader, "sf3.l"));
         menuHolderItemView = findExactViewField(holderClass.getSuperclass());
-        module.addHook("comment translation menu click", click, chain -> {
-            Object item = chain.getArg(1);
-            LongPressContext context = injectedMenuItems.remove(item);
-            if (context == null) {
-                return chain.proceed();
-            }
-            String title = String.valueOf(module.invoke(menuItemGetTitle, item));
-            try {
-                onTranslationMenuClick(context, title);
-            } catch (Throwable throwable) {
-                module.error("comment translation menu click failed: rpid="
-                        + context.rpid + " title=" + title, throwable);
-            } finally {
-                dismissCommentMenu((View) chain.getArg(2));
-            }
-            return null;
-        });
+
         module.addHook("comment translation menu row click", bindRow, chain -> {
             Object result = chain.proceed();
-            Object item = chain.getArg(0);
-            LongPressContext context = injectedMenuItems.get(item);
-            if (context == null) {
+            LongPressContext context = menuContext;
+            if (context == null || chain.getArg(0) != context.menuItem) {
                 return result;
             }
             try {
+                // Replaces the host's listener, which would copy the comment.
                 View row = (View) menuHolderItemView.get(chain.getThisObject());
-                String title = String.valueOf(module.invoke(menuItemGetTitle, item));
                 row.setOnClickListener(view -> {
-                    LongPressContext current = injectedMenuItems.remove(item);
-                    if (current == null) {
-                        return;
-                    }
+                    // The menu stays on screen while it closes; take one tap.
+                    view.setOnClickListener(null);
                     try {
-                        onTranslationMenuClick(current, title);
+                        onTranslationMenuClick(context, context.menuTitle);
                     } catch (Throwable throwable) {
                         module.error("comment translation row click failed: rpid="
-                                + current.rpid + " title=" + title, throwable);
+                                + context.rpid + " title=" + context.menuTitle, throwable);
                     } finally {
                         dismissCommentMenu(view);
                     }
                 });
                 module.debug("comment translation row callback installed: rpid="
-                        + context.rpid + " title=" + title);
+                        + context.rpid + " title=" + context.menuTitle);
             } catch (Throwable throwable) {
                 module.error("comment translation row callback installation failed",
                         throwable);
             }
             return result;
         });
+        module.addHook("comment translation long-press menu injection", configureItems,
+                chain -> {
+                    LongPressContext context = pendingLongPress.get();
+                    if (context == null || !(chain.getArg(0) instanceof List)) {
+                        return chain.proceed();
+                    }
+                    Object[] args = chain.getArgs().toArray();
+                    try {
+                        args[0] = withTranslationItem((List<?>) args[0], context);
+                    } catch (Throwable throwable) {
+                        module.error("comment translation menu injection failed", throwable);
+                    }
+                    return chain.proceed(args);
+                });
+    }
+
+    private List<Object> withTranslationItem(List<?> original, LongPressContext context)
+            throws ReflectiveOperationException {
+        TranslationState state = stateFor(context.rpid);
+        ViewDisplayState displayState = viewDisplayStateFor(
+                context.view.get(), context.rpid, context.rawText);
+        context.menuTitle = state.loading.get()
+                ? TITLE_TRANSLATING
+                : displayState != null && displayState.showingTranslation
+                ? TITLE_SHOW_ORIGIN : TITLE_TRANSLATE;
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        Object copyAction = Enum.valueOf((Class<? extends Enum>) menuActionClass, "COPY");
+        context.menuItem = menuItemConstructor.newInstance(copyAction, context.menuTitle, null);
+        menuContext = context;
+        List<Object> items = new ArrayList<>(original);
+        items.add(context.menuItem);
+        module.info("comment translation menu item injected: rpid=" + context.rpid
+                + " title=" + context.menuTitle + " originalItems=" + original.size());
+        return items;
     }
 
     private void installBindingHooks() throws Throwable {
@@ -476,13 +448,8 @@ public final class CommentTranslationHooks {
                     String rawText;
                     ViewDisplayState previous;
                     try {
-                        Object value = textField.get(chain.getArg(1));
+                        textView = (TextView) textField.get(chain.getArg(1));
                         rpid = getCommentLong(commentItem, commentGetId);
-                        textView = value instanceof TextView
-                                ? (TextView) value : null;
-                        if (textView == null) {
-                            return chain.proceed();
-                        }
                         rawText = readRawText(commentItem);
                         previous = displayStateOf(textView);
                     } catch (Throwable throwable) {
@@ -993,6 +960,8 @@ public final class CommentTranslationHooks {
         final int serverSwitch;
         final WeakReference<TextView> view;
         final WeakReference<Context> fallbackContext;
+        Object menuItem;
+        String menuTitle;
 
         LongPressContext(
                 long rpid,

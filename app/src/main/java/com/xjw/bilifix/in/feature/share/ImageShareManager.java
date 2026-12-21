@@ -126,8 +126,14 @@ final class ImageShareManager {
             File shareFile = null;
             String preparationPath = "none";
             try {
-                MaterializedImage materialized = materializeSources(
-                        finalContext, normalizedSources, label, preserveGif);
+                MaterializedImage materialized = null;
+                try {
+                    materialized = materializeSources(
+                            finalContext, normalizedSources, label, preserveGif);
+                } catch (Throwable throwable) {
+                    // A failed download still leaves the snapshot to share.
+                    module.error("system share source failed: label=" + label, throwable);
+                }
                 if (materialized != null) {
                     shareFile = materialized.file;
                     preparationPath = materialized.path;

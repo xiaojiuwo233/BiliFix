@@ -60,7 +60,7 @@ public final class IpLocationHooks {
             "mallCustomContainerPath",  // ad_container_path
             "guard",                    // 大航海
             "adV2",                     // ad_source_content_v2: the 小店 entrance
-            "f35377ad",                 // ad_source_content, obfuscated; skipped if renamed
+            "ad",                       // ad_source_content
             "contractResource",         // contract_resource
     };
 
@@ -579,10 +579,13 @@ public final class IpLocationHooks {
                 "com.bilibili.app.authorspace.api.BiliSpace");
         Class<?> cardClass = module.load(classLoader,
                 "com.bilibili.app.authorspace.api.BiliMemberCard");
+        Class<?> headerTagClass = module.load(classLoader,
+                "com.bilibili.app.authorspace.api.BiliHeaderTag");
         Class<?> tabClass = module.load(classLoader,
                 "com.bilibili.app.authorspace.api.BiliSpace$Tab");
         Field card = module.declaredField(spaceClass, "card");
-        Field spaceTag = module.declaredField(cardClass, "tags");
+        Field cardTags = module.declaredField(cardClass, "tags");
+        Field tagType = module.declaredField(headerTagClass, "type");
         Field tabs = module.declaredField(spaceClass, "tab");
         Field tabParam = module.declaredField(tabClass, "param");
 
@@ -601,7 +604,7 @@ public final class IpLocationHooks {
                 }
                 module.addHook("IP location profile response filter", candidate, hookChain -> {
                     // Filtering happens before proceed(): the host reads these while rendering.
-                    filterProfileResponse(hookChain.getArg(0), card, spaceTag,
+                    filterProfileResponse(hookChain.getArg(0), card, cardTags, tagType,
                             tabs, tabParam, moduleFields, moduleIntFields);
                     return hookChain.proceed();
                 });
@@ -627,20 +630,16 @@ public final class IpLocationHooks {
     }
 
     private void filterProfileResponse(
-            Object space, Field card, Field spaceTag, Field tabs, Field tabParam,
+            Object space, Field card, Field cardTags, Field tagType, Field tabs, Field tabParam,
             Field[] moduleFields, Field[] moduleIntFields) {
-        if (space == null) {
+        boolean showLocation = module.isProfileIpLocationEnabled();
+        // Both on hides nothing; both off sent the host's own identity and must stay untouched.
+        if (space == null || showLocation == module.isSpaceDomesticModulesEnabled()) {
             return;
         }
         try {
-            boolean keepLocation = module.isProfileIpLocationEnabled();
-            if (!keepLocation) {
-                Object cardValue = card.get(space);
-                if (cardValue != null && spaceTag.get(cardValue) != null) {
-                    spaceTag.set(cardValue, null);
-                }
-            }
-            if (module.isSpaceDomesticModulesEnabled()) {
+            if (!showLocation) {
+                removeLocationTag(card.get(space), cardTags, tagType);
                 return;
             }
             int cleared = 0;
@@ -660,10 +659,28 @@ public final class IpLocationHooks {
             if ((cleared > 0 || droppedTabs > 0)
                     && HookApi.shouldSample(profileFilterLogCount.incrementAndGet(), 10, 200)) {
                 module.debug("IP location profile modules removed: fields=" + cleared
-                        + " tabs=" + droppedTabs + " keepLocation=" + keepLocation);
+                        + " tabs=" + droppedTabs);
             }
         } catch (Throwable throwable) {
             module.error("IP location profile response filter failed", throwable);
+        }
+    }
+
+    /** Drops only the IP tag: school and brand tags share this list. */
+    private static void removeLocationTag(Object card, Field cardTags, Field tagType)
+            throws IllegalAccessException {
+        List<?> tags = card == null ? null : (List<?>) cardTags.get(card);
+        if (tags == null) {
+            return;
+        }
+        List<Object> kept = new ArrayList<>(tags.size());
+        for (Object tag : tags) {
+            if (tag == null || !"location".equals(tagType.get(tag))) {
+                kept.add(tag);
+            }
+        }
+        if (kept.size() != tags.size()) {
+            cardTags.set(card, kept);
         }
     }
 

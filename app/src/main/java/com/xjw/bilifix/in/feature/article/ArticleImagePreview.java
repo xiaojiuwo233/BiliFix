@@ -50,7 +50,7 @@ final class ArticleImagePreview {
     private volatile Field imageDataSize;
     private volatile Field imageDataOriginWidth;
     private volatile Field imageDataOriginHeight;
-    private volatile Object nativeImageViewer;
+    private volatile Constructor<?> nativeImageViewerConstructor;
     private volatile Method nativeImageViewerOpen;
 
     ArticleImagePreview(HookApi module, PageAccess pageAccess) {
@@ -81,7 +81,7 @@ final class ArticleImagePreview {
             imageDataSize = declaredField(imageDataClass, "size");
             imageDataOriginWidth = declaredField(imageDataClass, "originWidth");
             imageDataOriginHeight = declaredField(imageDataClass, "originheight");
-            nativeImageViewer = viewerConstructor.newInstance();
+            nativeImageViewerConstructor = viewerConstructor;
             nativeImageViewerOpen = viewerOpen;
             info("native image viewer resolved: delegate="
                     + imageViewerClass.getName() + " method=" + viewerOpen);
@@ -192,7 +192,7 @@ final class ArticleImagePreview {
                 && imageDataSize != null
                 && imageDataOriginWidth != null
                 && imageDataOriginHeight != null
-                && nativeImageViewer != null
+                && nativeImageViewerConstructor != null
                 && nativeImageViewerOpen != null;
     }
 
@@ -256,10 +256,13 @@ final class ArticleImagePreview {
             }
 
             JSONArray sourceImages = new JSONArray(imagesJson);
-            int sourceCount = Math.min(sourceImages.length(), MAX_IMAGE_PREVIEW_COUNT);
-            ArrayList<Object> imageData = new ArrayList<>(sourceCount);
+            // Long articles open a window of images around the tapped one.
+            int first = Math.max(0, Math.min(requestedIndex - MAX_IMAGE_PREVIEW_COUNT / 2,
+                    sourceImages.length() - MAX_IMAGE_PREVIEW_COUNT));
+            int last = Math.min(sourceImages.length(), first + MAX_IMAGE_PREVIEW_COUNT);
+            ArrayList<Object> imageData = new ArrayList<>(last - first);
             int selectedIndex = -1;
-            for (int sourceIndex = 0; sourceIndex < sourceCount; sourceIndex++) {
+            for (int sourceIndex = first; sourceIndex < last; sourceIndex++) {
                 JSONObject source = sourceImages.optJSONObject(sourceIndex);
                 if (source == null) {
                     continue;
@@ -287,12 +290,12 @@ final class ArticleImagePreview {
                 warn("image preview rejected: no valid images, cvid=" + expectedCvid);
                 return;
             }
-            if (selectedIndex < 0 || selectedIndex >= imageData.size()) {
+            if (selectedIndex < 0) {
                 selectedIndex = Math.max(0,
-                        Math.min(requestedIndex, imageData.size() - 1));
+                        Math.min(requestedIndex - first, imageData.size() - 1));
             }
 
-            invoke(nativeImageViewerOpen, nativeImageViewer,
+            invoke(nativeImageViewerOpen, nativeImageViewerConstructor.newInstance(),
                     activity, imageData, selectedIndex);
             info("native image viewer opened: cvid=" + activeCvid
                     + " expectedCvid=" + expectedCvid

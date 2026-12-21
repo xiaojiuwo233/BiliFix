@@ -85,23 +85,23 @@ public final class CompatFeatureHooks {
                 Object originalRequest = module.invoke(chainGetRequest, routerChain);
                 Uri originalUri = (Uri) module.invoke(requestGetUri, originalRequest);
                 TargetPage target = classify(originalUri);
-                if (!isEnabled(target)) {
-                    return hookChain.proceed();
+                if (isEnabled(target)) {
+                    Uri mainRoute = Uri.parse("bilibili://web/general/main");
+                    Object builder = builderConstructor.newInstance(mainRoute);
+                    Object urlCarrier = urlCarrierConstructor.newInstance(originalUri);
+                    module.invoke(builderAttachExtras, builder, urlCarrier);
+                    Object replacementRequest = module.invoke(builderBuild, builder);
+                    Object response = module.invoke(
+                            chainForward, routerChain, replacementRequest);
+                    module.info("compat Web route forced to main process: target=" + target
+                            + " host=" + safeHost(originalUri)
+                            + " path=" + safePath(originalUri));
+                    return response;
                 }
-
-                Uri mainRoute = Uri.parse("bilibili://web/general/main");
-                Object builder = builderConstructor.newInstance(mainRoute);
-                Object urlCarrier = urlCarrierConstructor.newInstance(originalUri);
-                module.invoke(builderAttachExtras, builder, urlCarrier);
-                Object replacementRequest = module.invoke(builderBuild, builder);
-                Object response = module.invoke(chainForward, routerChain, replacementRequest);
-                module.info("compat Web route forced to main process: target=" + target
-                        + " host=" + safeHost(originalUri) + " path=" + safePath(originalUri));
-                return response;
             } catch (Throwable throwable) {
                 module.error("targeted Web route failed; original route retained", throwable);
-                return hookChain.proceed();
             }
+            return hookChain.proceed();
         });
     }
 
@@ -264,6 +264,7 @@ public final class CompatFeatureHooks {
                 if (!module.isRegionFixEnabled()) {
                     return next.proceed(args);
                 }
+                Object[] routed = args;
                 try {
                     Uri original = Uri.parse(url);
                     if ("app.bilibili.com".equalsIgnoreCase(original.getHost())
@@ -274,15 +275,15 @@ public final class CompatFeatureHooks {
                         Object builder = module.invoke(newBuilder, request);
                         urlField.set(builder, module.invoke(parseUrl, null, fixed.toString()));
                         Object repaired = module.invoke(build, builder);
+                        routed = new Object[]{repaired};
                         module.info("region endpoint repaired: " + OLD_REGION_PATH
                                 + " -> " + NEW_REGION_PATH);
-                        return next.proceed(new Object[]{repaired});
                     }
                 } catch (Throwable throwable) {
                     module.error("region endpoint rewrite failed; original request retained",
                             throwable);
                 }
-                return next.proceed(args);
+                return next.proceed(routed);
             }
         });
     }

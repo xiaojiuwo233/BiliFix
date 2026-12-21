@@ -116,6 +116,7 @@ public final class ArticleHooks {
             biliWebViewGetInnerView = getInnerView;
             imagePreview.configureWebViewAccess(getBiliWebView, getInnerView);
 
+            // s.t (87 code units) calls the short ColumnWebView.g/l (8/20) directly.
             boolean deoptimizedInitialLoadCaller = deoptimize(initialLoadCaller);
             info("column initial-load caller deoptimize: s.t="
                     + deoptimizedInitialLoadCaller);

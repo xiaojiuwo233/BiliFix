@@ -146,52 +146,53 @@ public final class SystemShareHooks {
             if (dialog == null || !(container instanceof View) || !(listObject instanceof List)) {
                 return hookChain.proceed();
             }
+            Object[] args = hookChain.getArgs().toArray();
             try {
                 @SuppressWarnings("unchecked")
                 List<Object> originalItems = (List<Object>) listObject;
+                boolean present = false;
                 for (Object item : originalItems) {
-                    if (item != null
+                    present |= item != null
                             && SYSTEM_SHARE_ID.equals(String.valueOf(
-                            module.invoke(getPosterChannel, item)))) {
-                        return hookChain.proceed();
+                            module.invoke(getPosterChannel, item)));
+                }
+                if (!present) {
+                    String type = "vertical";
+                    if (!originalItems.isEmpty() && originalItems.get(0) != null) {
+                        Object value = module.invoke(getPosterItemType, originalItems.get(0));
+                        if (value != null && !String.valueOf(value).isEmpty()) {
+                            type = String.valueOf(value);
+                        }
                     }
-                }
-                String type = "vertical";
-                if (!originalItems.isEmpty() && originalItems.get(0) != null) {
-                    Object value = module.invoke(getPosterItemType, originalItems.get(0));
-                    if (value != null && !String.valueOf(value).isEmpty()) {
-                        type = String.valueOf(value);
+                    Context context = ((View) container).getContext();
+                    Object systemItem = posterItemConstructor.newInstance(context, type);
+                    module.invoke(bindPosterItem, systemItem, "系统分享", "", SYSTEM_SHARE_ID);
+                    Object icon = posterIcon.get(systemItem);
+                    if (icon instanceof ImageView) {
+                        ((ImageView) icon).setImageResource(resolveShareIcon(context));
                     }
+                    WeakReference<Object> safeDialog = new WeakReference<>(dialog);
+                    Object listener = Proxy.newProxyInstance(
+                            posterListenerClass.getClassLoader(),
+                            new Class<?>[]{posterListenerClass},
+                            (proxy, method, methodArgs) -> {
+                                if ("a".equals(method.getName())) {
+                                    sharePoster(safeDialog.get());
+                                    return null;
+                                }
+                                return objectMethod(proxy, method, methodArgs,
+                                        "BiliFixPosterShareListener");
+                            });
+                    module.invoke(setPosterListener, systemItem, listener);
+                    List<Object> replacement = new ArrayList<>(originalItems);
+                    replacement.add(systemItem);
+                    args[1] = replacement;
+                    module.info("poster menu appended native system-share item: type=" + type);
                 }
-                Context context = ((View) container).getContext();
-                Object systemItem = posterItemConstructor.newInstance(context, type);
-                module.invoke(bindPosterItem, systemItem, "系统分享", "", SYSTEM_SHARE_ID);
-                Object icon = posterIcon.get(systemItem);
-                if (icon instanceof ImageView) {
-                    ((ImageView) icon).setImageResource(resolveShareIcon(context));
-                }
-                WeakReference<Object> safeDialog = new WeakReference<>(dialog);
-                Object listener = Proxy.newProxyInstance(
-                        posterListenerClass.getClassLoader(),
-                        new Class<?>[]{posterListenerClass},
-                        (proxy, method, args) -> {
-                            if ("a".equals(method.getName())) {
-                                sharePoster(safeDialog.get());
-                                return null;
-                            }
-                            return objectMethod(proxy, method, args, "BiliFixPosterShareListener");
-                        });
-                module.invoke(setPosterListener, systemItem, listener);
-                List<Object> replacement = new ArrayList<>(originalItems);
-                replacement.add(systemItem);
-                Object[] args = hookChain.getArgs().toArray();
-                args[1] = replacement;
-                module.info("poster menu appended native system-share item: type=" + type);
-                return hookChain.proceed(args);
             } catch (Throwable throwable) {
                 module.error("poster native system-share item failed", throwable);
-                return hookChain.proceed();
             }
+            return hookChain.proceed(args);
         });
     }
 
@@ -223,29 +224,25 @@ public final class SystemShareHooks {
             if (!module.isSystemShareEnabled() || !(hookChain.getArg(1) instanceof List)) {
                 return hookChain.proceed();
             }
+            Object[] args = hookChain.getArgs().toArray();
             try {
                 @SuppressWarnings("unchecked")
-                List<Object> original = (List<Object>) hookChain.getArg(1);
-                if (containsSystemItem(original)) {
-                    return hookChain.proceed();
-                }
+                List<Object> original = (List<Object>) args[1];
                 Object activityObject = module.invoke(presenterActivity, hookChain.getThisObject());
                 Context context = activityObject instanceof Context
                         ? (Context) activityObject : currentApplication();
                 if (context == null) {
                     module.warn("dynamic system-share item skipped: no context");
-                    return hookChain.proceed();
+                } else if (!containsSystemItem(original)) {
+                    List<Object> replacement = new ArrayList<>(original);
+                    replacement.add(newMenuItem(context));
+                    args[1] = replacement;
+                    module.info("dynamic image menu appended system-share item");
                 }
-                List<Object> replacement = new ArrayList<>(original);
-                replacement.add(newMenuItem(context));
-                Object[] args = hookChain.getArgs().toArray();
-                args[1] = replacement;
-                module.info("dynamic image menu appended system-share item");
-                return hookChain.proceed(args);
             } catch (Throwable throwable) {
                 module.error("dynamic system-share menu injection failed", throwable);
-                return hookChain.proceed();
             }
+            return hookChain.proceed(args);
         });
 
         module.addHook("dynamic image system-share click", handleClick, hookChain -> {
