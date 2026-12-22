@@ -166,10 +166,6 @@ public final class ProtoWire {
             return result;
         }
 
-        public String readString() {
-            return new String(readBytes(), StandardCharsets.UTF_8);
-        }
-
         public void skipField(int wireType) {
             switch (wireType) {
                 case 0:

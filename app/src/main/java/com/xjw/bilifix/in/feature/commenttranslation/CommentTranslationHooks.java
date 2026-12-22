@@ -19,8 +19,11 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -48,7 +51,8 @@ public final class CommentTranslationHooks {
     private final ThreadLocal<MenuContext> pendingMenu = new ThreadLocal<>();
     // Main thread only. Host menu items are equal by value, so ours is matched by identity.
     private MenuContext shownMenu;
-    private final Map<Long, WeakReference<TextView>> boundViews = HookApi.boundedMap(256);
+    // Main thread only. The host recycles these text views, so there are never many.
+    private final Set<TextView> textViews = Collections.newSetFromMap(new WeakHashMap<>());
     private final Map<Long, Integer> serverSwitches = HookApi.boundedMap(2048);
     private final Map<Long, Translation> translations = HookApi.boundedMap(512);
     private MossTranslationClient client;
@@ -146,7 +150,7 @@ public final class CommentTranslationHooks {
     }
 
     private void installMenuSourceHooks(Class<?>... textHandlers) throws Throwable {
-        // Every comment menu passes here; the row is found by the comment it shows.
+        // Every comment menu passes here, without the row it belongs to.
         Method showMenu = module.declaredMethod(load(COMMENT + "ui.holder.CommentHolderHelper"),
                 "f", Context.class, environmentClass, commentClass, commentHostClass,
                 Integer.class, boolean.class, boolean.class, String.class);
@@ -158,7 +162,7 @@ public final class CommentTranslationHooks {
             long rpid = longOf(commentId, comment);
             MenuContext pending = pendingMenu.get();
             return proceedWithMenu(chain, pending != null && pending.rpid == rpid
-                    ? pending : menuContext(comment, boundView(rpid)));
+                    ? pending : menuContext(comment, shownView(rpid)));
         });
         // A long press on the text brings its view along, even one bound while the switch was off.
         for (Class<?> handler : textHandlers) {
@@ -342,7 +346,7 @@ public final class CommentTranslationHooks {
         DisplayState display = new DisplayState(
                 rpid, hasText(rendered) ? rendered : rawText(comment));
         view.setTag(TAG_DISPLAY_STATE, display);
-        boundViews.put(rpid, new WeakReference<>(view));
+        textViews.add(view);
         return display;
     }
 
@@ -353,10 +357,21 @@ public final class CommentTranslationHooks {
         return display != null && display.rpid == rpid ? display : null;
     }
 
-    private TextView boundView(long rpid) {
-        WeakReference<TextView> reference = boundViews.get(rpid);
-        TextView view = reference == null ? null : reference.get();
-        return displayState(view, rpid) == null ? null : view;
+    /**
+     * A comment can have several text views: in a list, in its reply detail, and in the list
+     * under a translucent image viewer. The menu belongs to the one in the focused window.
+     */
+    private TextView shownView(long rpid) {
+        TextView shown = null;
+        for (TextView view : textViews) {
+            if (displayState(view, rpid) != null && view.isShown()) {
+                if (view.hasWindowFocus()) {
+                    return view;
+                }
+                shown = view;
+            }
+        }
+        return shown;
     }
 
     private long longOf(Method getter, Object comment) throws Throwable {
