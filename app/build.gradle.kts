@@ -57,8 +57,8 @@ android {
         applicationId = "com.xjw.bilifix.in"
         minSdk = 26
         targetSdk = 36
-        versionCode = 41
-        versionName = "0.14.1"
+        versionCode = 42
+        versionName = "0.15.0"
     }
 
     signingConfigs {
