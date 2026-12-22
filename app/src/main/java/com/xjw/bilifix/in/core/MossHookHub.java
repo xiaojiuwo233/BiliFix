@@ -3,7 +3,6 @@ package com.xjw.bilifix.in.core;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import io.github.libxposed.api.XposedInterface;
@@ -40,9 +39,9 @@ public final class MossHookHub {
     }
 
     /** Rewrites headers of requests whose RPC, such as {@code pkg.Service/Method}, matches. */
-    public synchronized void addOutgoingHeaderRewriter(BooleanSupplier enabled,
+    public synchronized void addOutgoingHeaderRewriter(Setting setting,
             Predicate<String> matches, MossTransportHooks.Rewriter rewriter) {
-        transport.add(enabled, matches, rewriter);
+        transport.add(setting, matches, rewriter);
     }
 
     public synchronized void install() {

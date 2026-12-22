@@ -11,6 +11,7 @@ import android.widget.ImageView;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.HostApplication;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
@@ -110,7 +111,7 @@ public final class SystemShareHooks {
 
         module.addHook("PosterShareDialog.onViewCreated", onViewCreated, hookChain -> {
             Object result = hookChain.proceed();
-            if (!module.isSystemShareEnabled()) {
+            if (!module.isOn(Setting.SYSTEM_SHARE)) {
                 return result;
             }
             Object dialog = hookChain.getThisObject();
@@ -136,7 +137,7 @@ public final class SystemShareHooks {
         });
 
         module.addHook("PosterShareContainerView native system item", fillMenu, hookChain -> {
-            if (!module.isSystemShareEnabled()) {
+            if (!module.isOn(Setting.SYSTEM_SHARE)) {
                 return hookChain.proceed();
             }
             Object container = hookChain.getThisObject();
@@ -221,7 +222,7 @@ public final class SystemShareHooks {
         Field activityField = module.declaredField(handlerClass, "f");
 
         module.addHook("dynamic image menu system item", showMenu, hookChain -> {
-            if (!module.isSystemShareEnabled() || !(hookChain.getArg(1) instanceof List)) {
+            if (!module.isOn(Setting.SYSTEM_SHARE) || !(hookChain.getArg(1) instanceof List)) {
                 return hookChain.proceed();
             }
             Object[] args = hookChain.getArgs().toArray();
@@ -246,7 +247,7 @@ public final class SystemShareHooks {
         });
 
         module.addHook("dynamic image system-share click", handleClick, hookChain -> {
-            if (!module.isSystemShareEnabled()
+            if (!module.isOn(Setting.SYSTEM_SHARE)
                     || !isSystemItem(hookChain.getArg(0))) {
                 return hookChain.proceed();
             }
@@ -275,7 +276,7 @@ public final class SystemShareHooks {
             module.addHook(fragmentClass.getSimpleName() + ".onLongClick remember image",
                     onLongClick, hookChain -> {
                         Object view = hookChain.getArg(0);
-                        if (module.isSystemShareEnabled() && view instanceof View) {
+                        if (module.isOn(Setting.SYSTEM_SHARE) && view instanceof View) {
                             lastDynamicImage = new WeakReference<>((View) view);
                             module.debug("dynamic long-press image remembered: class="
                                     + view.getClass().getName());
@@ -302,7 +303,7 @@ public final class SystemShareHooks {
         Field listenerFragment = module.declaredField(menuListenerClass, "a");
 
         module.addHook("comment image menu system item", builderBuild, hookChain -> {
-            if (!module.isSystemShareEnabled()) {
+            if (!module.isOn(Setting.SYSTEM_SHARE)) {
                 return hookChain.proceed();
             }
             try {
@@ -330,7 +331,7 @@ public final class SystemShareHooks {
         });
 
         module.addHook("comment image system-share click", handleClick, hookChain -> {
-            if (!module.isSystemShareEnabled()
+            if (!module.isOn(Setting.SYSTEM_SHARE)
                     || !isSystemItem(hookChain.getArg(0))) {
                 return hookChain.proceed();
             }
@@ -361,7 +362,7 @@ public final class SystemShareHooks {
     }
 
     private void sharePoster(Object dialog) {
-        if (!module.isSystemShareEnabled() || dialog == null) {
+        if (!module.isOn(Setting.SYSTEM_SHARE) || dialog == null) {
             return;
         }
         try {

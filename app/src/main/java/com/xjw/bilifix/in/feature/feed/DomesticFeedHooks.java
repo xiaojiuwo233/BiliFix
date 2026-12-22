@@ -2,6 +2,7 @@ package com.xjw.bilifix.in.feature.feed;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.RestHookHub;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -94,7 +95,7 @@ public final class DomesticFeedHooks {
         // 55 code units: too large to be inlined into the converter bridge.
         module.addHook("domestic feed ad filter", convert, chain -> {
             Object response = chain.proceed();
-            if (response != null && module.isDomesticFeedEnabled()) {
+            if (response != null && module.isOn(Setting.DOMESTIC_FEED)) {
                 try {
                     filterAds(response);
                 } catch (Throwable throwable) {
@@ -110,7 +111,7 @@ public final class DomesticFeedHooks {
 
     private Object sign(Object interceptor, Map<String, String> parameters) throws Throwable {
         if (interceptor == null || interceptor.getClass() != feedInterceptorClass
-                || !module.isDomesticFeedEnabled() || parameters == null) {
+                || !module.isOn(Setting.DOMESTIC_FEED) || parameters == null) {
             return null;
         }
         TreeMap<String, String> query = new TreeMap<>(parameters);

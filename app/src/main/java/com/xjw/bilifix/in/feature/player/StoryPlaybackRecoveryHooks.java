@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import android.util.SparseArray;
 
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -110,7 +111,7 @@ public final class StoryPlaybackRecoveryHooks {
                 context, load(IJK + "IMediaPlayer"), int.class, int.class);
 
         module.addHook("remember disconnected IJK items", serviceDisconnected, chain -> {
-            if (!module.isStoryPlaybackRecoveryEnabled()) {
+            if (!module.isOn(Setting.STORY_PLAYBACK_RECOVERY)) {
                 return chain.proceed();
             }
             Object connection = chain.getThisObject();
@@ -132,7 +133,7 @@ public final class StoryPlaybackRecoveryHooks {
         });
         module.addHook("drop disconnected Story preloads", findEntry, chain -> {
             Object entry = chain.proceed();
-            if (entry == null || !module.isStoryPlaybackRecoveryEnabled()
+            if (entry == null || !module.isOn(Setting.STORY_PLAYBACK_RECOVERY)
                     || disconnectedItems.isEmpty()) {
                 return entry;
             }
@@ -156,7 +157,7 @@ public final class StoryPlaybackRecoveryHooks {
         module.deoptimizeFeatureMethod(selectVideo);
         // A preload still running at c0's lookup is handed over here, without another n().
         module.addHook("fail disconnected Story preload deliveries", deliverEntry, chain -> {
-            if (module.isStoryPlaybackRecoveryEnabled() && !disconnectedItems.isEmpty()) {
+            if (module.isOn(Setting.STORY_PLAYBACK_RECOVERY) && !disconnectedItems.isEmpty()) {
                 try {
                     Object entry = chain.getArg(0);
                     if (isDisconnected(module.invoke(entryItem, entry))) {
@@ -176,7 +177,7 @@ public final class StoryPlaybackRecoveryHooks {
         // BackgroundPlayService calls H4() on every activity resume, and it would rebuild the
         // item from the MediaResource resolved before the disconnect.
         module.addHook("reload Story video instead of a stale restore", coreRestore, chain -> {
-            if (!module.isStoryPlaybackRecoveryEnabled() || disconnectedItems.isEmpty()
+            if (!module.isOn(Setting.STORY_PLAYBACK_RECOVERY) || disconnectedItems.isEmpty()
                     || Looper.myLooper() != Looper.getMainLooper()) {
                 return chain.proceed();
             }
@@ -193,7 +194,7 @@ public final class StoryPlaybackRecoveryHooks {
         });
         module.addHook("check Story video on resume", pagerResumed, chain -> {
             Object result = chain.proceed();
-            if (module.isStoryPlaybackRecoveryEnabled()) {
+            if (module.isOn(Setting.STORY_PLAYBACK_RECOVERY)) {
                 foregroundPager = new WeakReference<>(chain.getThisObject());
                 scheduleReload();
             }
@@ -202,7 +203,7 @@ public final class StoryPlaybackRecoveryHooks {
         module.addHook("check Story video after IJK error", playbackError, chain -> {
             Object result = chain.proceed();
             int code = (int) chain.getArg(2);
-            if (module.isStoryPlaybackRecoveryEnabled()
+            if (module.isOn(Setting.STORY_PLAYBACK_RECOVERY)
                     && (code == ERROR_SERVICE_DISCONNECTED || code == ERROR_ILLEGAL_PREPARE)) {
                 // Posting here, not from tt3.p0.C9, queues it behind the host's adapter release.
                 scheduleReload();
@@ -225,7 +226,7 @@ public final class StoryPlaybackRecoveryHooks {
 
     private void reloadVisibleVideo() {
         Object pager = foregroundPager.get();
-        if (pager == null || !module.isStoryPlaybackRecoveryEnabled()) {
+        if (pager == null || !module.isOn(Setting.STORY_PLAYBACK_RECOVERY)) {
             return;
         }
         try {

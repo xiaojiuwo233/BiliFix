@@ -15,6 +15,7 @@ import android.webkit.WebView;
 import android.widget.Toast;
 
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.Setting;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -93,7 +94,6 @@ final class ArticleImagePreview {
             Object columnWebView,
             String loadUrl,
             String source) throws Throwable {
-        module.ensureFeatureSettings(activity);
 
         Object biliWebView = columnWebView == null ? null
                 : invoke(columnWebViewGetBiliWebView, columnWebView);
@@ -112,8 +112,7 @@ final class ArticleImagePreview {
         long expectedCvid = urlCvid > 0L ? urlCvid : activeCvid;
         boolean articleEnabled = isArticleFixEnabled();
         boolean nativeReady = isNativeImageViewerReady();
-        boolean imagePreviewEnabled = articleEnabled
-                && isImagePreviewEnabled() && nativeReady;
+        boolean imagePreviewEnabled = articleEnabled && nativeReady;
         if (!articleEnabled) {
             try {
                 webView.removeJavascriptInterface(IMAGE_BRIDGE_NAME);
@@ -152,7 +151,7 @@ final class ArticleImagePreview {
 
     boolean isPrepared(WebView webView, long cvid) {
         boolean prepared = preparedBridges.contains(webView);
-        boolean enabled = isArticleFixEnabled() && isImagePreviewEnabled();
+        boolean enabled = isArticleFixEnabled();
         boolean nativeReady = isNativeImageViewerReady();
         debug("image bridge state at renderer injection: cvid=" + cvid
                 + " prepared=" + prepared
@@ -206,10 +205,8 @@ final class ArticleImagePreview {
         debug("image preview requested: cvid=" + expectedCvid
                 + " requestedIndex=" + requestedIndex
                 + " jsonLength=" + jsonLength);
-        if (!isArticleFixEnabled() || !isImagePreviewEnabled()) {
-            info("image preview ignored by setting: cvid=" + expectedCvid
-                    + " articleFix=" + isArticleFixEnabled()
-                    + " imagePreview=" + isImagePreviewEnabled());
+        if (!isArticleFixEnabled()) {
+            info("image preview ignored by setting: cvid=" + expectedCvid);
             return;
         }
         if (activity == null || webView == null || imagesJson == null
@@ -422,14 +419,8 @@ final class ArticleImagePreview {
         }
     }
 
-
-
     private boolean isArticleFixEnabled() {
-        return module.isArticleFixEnabled();
-    }
-
-    private boolean isImagePreviewEnabled() {
-        return module.isImagePreviewEnabled();
+        return module.isOn(Setting.ARTICLE_FIX);
     }
 
     private Class<?> load(ClassLoader loader, String name) throws ClassNotFoundException {

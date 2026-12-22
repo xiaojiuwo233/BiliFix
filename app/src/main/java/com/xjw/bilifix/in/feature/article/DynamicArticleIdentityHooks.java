@@ -3,6 +3,7 @@ package com.xjw.bilifix.in.feature.article;
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.MossIdentity;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -37,7 +38,7 @@ public final class DynamicArticleIdentityHooks {
     }
 
     public void install() {
-        mossHub.addOutgoingHeaderRewriter(module::isDynamicArticleFixEnabled,
+        mossHub.addOutgoingHeaderRewriter(Setting.DYNAMIC_ARTICLE_FIX,
                 rpc -> rpc.startsWith(SERVICE)
                         && READ_METHODS.contains(rpc.substring(SERVICE.length())),
                 MossIdentity::useModernVersion);

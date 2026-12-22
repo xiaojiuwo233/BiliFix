@@ -8,6 +8,7 @@ import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.MossIdentity;
 import com.xjw.bilifix.in.core.RestHookHub;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -118,8 +119,9 @@ public final class IpLocationHooks {
 
     private boolean isEnabled(Identity identity) {
         return identity == Identity.PROFILE
-                ? module.isProfileIpLocationEnabled() || module.isSpaceDomesticModulesEnabled()
-                : module.isCommentIpLocationEnabled();
+                ? module.isOn(Setting.PROFILE_IP_LOCATION)
+                        || module.isOn(Setting.SPACE_DOMESTIC_MODULES)
+                : module.isOn(Setting.COMMENT_IP_LOCATION);
     }
 
     private void registerRestIdentity() {
@@ -186,7 +188,7 @@ public final class IpLocationHooks {
         Method accountInstance = module.declaredMethod(accountClass, "i", Context.class);
         Method accountAccessKey = module.declaredMethod(accountClass, "j");
         Identity identity = Identity.COMMENT;
-        mossHub.addOutgoingHeaderRewriter(module::isCommentIpLocationEnabled,
+        mossHub.addOutgoingHeaderRewriter(Setting.COMMENT_IP_LOCATION,
                 rpc -> rpc.startsWith(REPLY_SERVICE)
                         && COMMENT_READ_METHODS.contains(rpc.substring(REPLY_SERVICE.length())),
                 headers -> {
@@ -247,9 +249,9 @@ public final class IpLocationHooks {
 
         module.addHook("profile response filter", parseResponse, chain -> {
             Object response = chain.proceed();
-            boolean showLocation = module.isProfileIpLocationEnabled();
+            boolean showLocation = module.isOn(Setting.PROFILE_IP_LOCATION);
             // Both on hides nothing; both off sent the host's own identity and must stay untouched.
-            if (response == null || showLocation == module.isSpaceDomesticModulesEnabled()) {
+            if (response == null || showLocation == module.isOn(Setting.SPACE_DOMESTIC_MODULES)) {
                 return response;
             }
             Object envelope = module.invoke(body, response);

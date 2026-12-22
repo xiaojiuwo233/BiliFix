@@ -4,6 +4,7 @@ import android.os.Bundle;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.IjkOptionHub;
+import com.xjw.bilifix.in.core.Setting;
 
 /** Uses AudioTrack's measured output latency when preparing IJK players. */
 public final class AudioVideoSyncHooks {
@@ -17,7 +18,7 @@ public final class AudioVideoSyncHooks {
 
     public void install() {
         optionHub.addRewriter(IjkOptionHub.PLAYER_OPTIONS, options -> {
-            if (!module.isAudioVideoSyncEnabled()) {
+            if (!module.isOn(Setting.AUDIO_VIDEO_SYNC)) {
                 return null;
             }
             Bundle adjusted = new Bundle(options);

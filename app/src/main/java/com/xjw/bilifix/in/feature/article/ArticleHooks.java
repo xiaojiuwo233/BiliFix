@@ -13,6 +13,7 @@ import android.os.SystemClock;
 import android.webkit.WebView;
 
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.Setting;
 
 import org.json.JSONObject;
 
@@ -165,7 +166,6 @@ public final class ArticleHooks {
                 Object result = chain.proceed();
                 Activity activity = (Activity) chain.getThisObject();
                 activeColumnActivity = new WeakReference<>(activity);
-                module.ensureFeatureSettings(activity);
                 if (verbose()) {
                     long cvid = getCvid(activity);
                     debug("column resumed: cvid=" + cvid
@@ -420,7 +420,6 @@ public final class ArticleHooks {
             String dynamicId,
             String reason,
             boolean fallbackToMWeb) {
-        module.ensureFeatureSettings(activity);
         if (!isArticleFixEnabled()) {
             debug("Opus renderer disabled by setting: cvid=" + cvid
                     + " reason=" + reason);
@@ -753,7 +752,7 @@ public final class ArticleHooks {
     }
 
     private boolean isArticleFixEnabled() {
-        return module.isArticleFixEnabled();
+        return module.isOn(Setting.ARTICLE_FIX);
     }
 
     private boolean deoptimize(Method method) {

@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.Process;
 
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -36,7 +37,7 @@ public final class PlaybackRouteHooks {
         module.addHook("order IJK DASH routes", toDashBundle, chain -> {
             Object result = chain.proceed();
             // Sources IJK re-requests from its Binder callback keep the host's order.
-            if (!module.isPlaybackRouteSwitchEnabled() || !(result instanceof Bundle dash)
+            if (!module.isOn(Setting.PLAYBACK_ROUTE_SWITCH) || !(result instanceof Bundle dash)
                     || Binder.getCallingPid() != Process.myPid()) {
                 return result;
             }

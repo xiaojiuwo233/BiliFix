@@ -71,7 +71,7 @@ final class UpdateChecker {
 
     /** Runs on the main thread with either a white release or the last failure. */
     interface Callback {
-        void onResult(Release latest, Throwable failure);
+        void onResult(Release latest, Throwable failure) throws Throwable;
     }
 
     private final HookApi module;
@@ -94,8 +94,7 @@ final class UpdateChecker {
         }
         if (allowCached && cachedAt != 0
                 && SystemClock.elapsedRealtime() - cachedAt < CACHE_MS) {
-            Release release = cached;
-            mainHandler.post(() -> callback.onResult(release, null));
+            deliver(List.of(callback), cached, null);
             return;
         }
         waiting.add(callback);
@@ -151,11 +150,17 @@ final class UpdateChecker {
             module.info("update check finished: current=" + BuildConfig.VERSION_CODE
                     + " latest=" + latest.tag + " source=" + (latest.fromRepo ? repo : github).name);
         }
-        Release release = latest;
-        Throwable error = failure;
+        deliver(callbacks, latest, failure);
+    }
+
+    private void deliver(List<Callback> callbacks, Release latest, Throwable failure) {
         mainHandler.post(() -> {
             for (Callback callback : callbacks) {
-                callback.onResult(release, error);
+                try {
+                    callback.onResult(latest, failure);
+                } catch (Throwable throwable) {
+                    module.error("showing the update result failed", throwable);
+                }
             }
         });
     }

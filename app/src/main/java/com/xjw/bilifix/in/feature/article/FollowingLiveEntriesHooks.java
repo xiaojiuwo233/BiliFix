@@ -2,6 +2,7 @@ package com.xjw.bilifix.in.feature.article;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.MossHookHub;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationHandler;
@@ -146,7 +147,7 @@ final class FollowingLiveEntriesHooks {
             @Override
             public Object around(String rpc, XposedInterface.Chain chain, Object[] args,
                     MossHookHub.Next next) throws Throwable {
-                if (!module.isDynamicArticleFixEnabled()) {
+                if (!module.isOn(Setting.DYNAMIC_ARTICLE_FIX)) {
                     return next.proceed(args);
                 }
                 Object[] actual = args != null ? args.clone() : chain.getArgs().toArray();
@@ -295,7 +296,7 @@ final class FollowingLiveEntriesHooks {
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
             if ("onNext".equals(name) && args != null && args.length == 1
-                    && module.isDynamicArticleFixEnabled() && lacksLiveEntries(args[0])) {
+                    && module.isOn(Setting.DYNAMIC_ARTICLE_FIX) && lacksLiveEntries(args[0])) {
                 held = args[0];
                 return null;
             }

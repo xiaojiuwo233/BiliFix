@@ -6,8 +6,8 @@ import android.content.Intent;
 import android.net.Uri;
 
 import com.xjw.bilifix.in.core.HookApi;
-import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.RestHookHub;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -81,7 +81,6 @@ public final class CompatFeatureHooks {
         module.addHook("WebGeneralInterceptor target route", intercept, hookChain -> {
             Object routerChain = hookChain.getArg(0);
             try {
-                module.ensureFeatureSettings(currentApplication());
                 Object originalRequest = module.invoke(chainGetRequest, routerChain);
                 Uri originalUri = (Uri) module.invoke(requestGetUri, originalRequest);
                 TargetPage target = classify(originalUri);
@@ -116,8 +115,7 @@ public final class CompatFeatureHooks {
     private void installRelationResultHook(String label, Method method) {
         module.addHook(label, method, hookChain -> {
             Object result = hookChain.proceed();
-            module.ensureFeatureSettings(currentApplication());
-            if (!module.isRelationFixEnabled() || !(result instanceof Uri)) {
+            if (!module.isOn(Setting.RELATION_FIX) || !(result instanceof Uri)) {
                 return result;
             }
             Uri original = (Uri) result;
@@ -143,13 +141,12 @@ public final class CompatFeatureHooks {
             Uri fixed = original;
             Activity activity = hookChain.getThisObject() instanceof Activity
                     ? (Activity) hookChain.getThisObject() : null;
-            module.ensureFeatureSettings(activity);
-            if (isRelationUri(original) && module.isRelationFixEnabled()) {
+            if (isRelationUri(original) && module.isOn(Setting.RELATION_FIX)) {
                 fixed = repairRelationUri(original);
                 syncHostCookies(activity, "relation-H9");
                 module.info("relation H5 normalized: host=" + safeHost(fixed)
                         + " type=" + safeQuery(fixed, "type"));
-            } else if (isWalletUri(original) && module.isWalletFixEnabled()) {
+            } else if (isWalletUri(original) && module.isOn(Setting.WALLET_FIX)) {
                 if (activity != null) {
                     walletActivities.put(activity, Boolean.TRUE);
                 }
@@ -166,7 +163,7 @@ public final class CompatFeatureHooks {
         Method environment = module.declaredMethod(bridgeClass, "a1");
         module.addHook("wallet Web environment", environment, hookChain -> {
             Object result = hookChain.proceed();
-            if (!module.isWalletFixEnabled() || !(result instanceof Map)) {
+            if (!module.isOn(Setting.WALLET_FIX) || !(result instanceof Map)) {
                 return result;
             }
             Object outer = outerActivity.get(hookChain.getThisObject());
@@ -212,11 +209,6 @@ public final class CompatFeatureHooks {
                     return hookChain.proceed();
                 }
                 TargetPage target = classify(uri);
-                if (target == TargetPage.NONE) {
-                    return hookChain.proceed();
-                }
-                Context context = contextFromWebView(hookChain.getThisObject());
-                module.ensureFeatureSettings(context);
                 if (!isEnabled(target)) {
                     return hookChain.proceed();
                 }
@@ -225,7 +217,7 @@ public final class CompatFeatureHooks {
                 Object[] args = hookChain.getArgs().toArray();
                 args[0] = fixed.toString();
                 applyDomesticUserAgent(hookChain.getThisObject(), target);
-                syncHostCookies(context,
+                syncHostCookies(contextFromWebView(hookChain.getThisObject()),
                         target.name().toLowerCase(Locale.ROOT) + "-loadUrl");
                 module.info("target WebView load: target=" + target
                         + " host=" + safeHost(fixed) + " path=" + safePath(fixed));
@@ -260,8 +252,7 @@ public final class CompatFeatureHooks {
             @Override
             public Object around(String url, String verb, XposedInterface.Chain chain,
                     Object[] args, RestHookHub.Next next) throws Throwable {
-                module.ensureFeatureSettings(currentApplication());
-                if (!module.isRegionFixEnabled()) {
+                if (!module.isOn(Setting.REGION_FIX)) {
                     return next.proceed(args);
                 }
                 Object[] routed = args;
@@ -408,10 +399,6 @@ public final class CompatFeatureHooks {
         }
     }
 
-    private Context currentApplication() {
-        return HostApplication.get();
-    }
-
     private TargetPage classify(Uri uri) {
         if (isRelationUri(uri)) {
             return TargetPage.RELATION;
@@ -423,8 +410,8 @@ public final class CompatFeatureHooks {
     }
 
     private boolean isEnabled(TargetPage target) {
-        return target == TargetPage.RELATION && module.isRelationFixEnabled()
-                || target == TargetPage.WALLET && module.isWalletFixEnabled();
+        return target == TargetPage.RELATION && module.isOn(Setting.RELATION_FIX)
+                || target == TargetPage.WALLET && module.isOn(Setting.WALLET_FIX);
     }
 
     private static boolean isRelationUri(Uri uri) {
@@ -477,5 +464,4 @@ public final class CompatFeatureHooks {
         RELATION,
         WALLET
     }
-
 }

@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.view.View;
 
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Method;
 import java.util.Locale;
@@ -64,11 +65,10 @@ public final class WebViewThemeHooks {
                 "com.bilibili.app.comm.bh.BiliWebView");
         Method initialize = module.declaredMethod(webViewClass, "S0", Context.class);
         module.addHook("BiliWebView shared theme initialization", initialize, hookChain -> {
-            Context context = hookChain.getArg(0) instanceof Context
-                    ? (Context) hookChain.getArg(0) : null;
-            if (!isWebRepairEnabled(context)) {
+            if (!isWebRepairEnabled()) {
                 return hookChain.proceed();
             }
+            Context context = (Context) hookChain.getArg(0);
             Object webView = hookChain.getThisObject();
             ThemeState state = null;
             try {
@@ -133,7 +133,7 @@ public final class WebViewThemeHooks {
 
     private Uri applyH5Theme(Uri original, Context context) {
         if (original == null || context == null || original.isOpaque()
-                || !isBilibiliWebUri(original) || !isWebRepairEnabled(context)) {
+                || !isBilibiliWebUri(original) || !isWebRepairEnabled()) {
             return original;
         }
         try {
@@ -193,13 +193,8 @@ public final class WebViewThemeHooks {
                 night ? BACKGROUND_NIGHT : BACKGROUND_DAY);
     }
 
-    private boolean isWebRepairEnabled(Context context) {
-        if (context == null) {
-            return false;
-        }
-        module.ensureFeatureSettings(context);
-        return module.isRelationFixEnabled()
-                || module.isWalletFixEnabled();
+    private boolean isWebRepairEnabled() {
+        return module.isOn(Setting.RELATION_FIX) || module.isOn(Setting.WALLET_FIX);
     }
 
     private void applyOuterBackground(Object webView, int color) {

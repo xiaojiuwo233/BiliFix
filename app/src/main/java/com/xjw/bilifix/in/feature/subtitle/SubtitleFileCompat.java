@@ -1,9 +1,7 @@
 package com.xjw.bilifix.in.feature.subtitle;
 
-import android.content.Context;
-
 import com.xjw.bilifix.in.core.HookApi;
-import com.xjw.bilifix.in.core.HostApplication;
+import com.xjw.bilifix.in.core.Setting;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -41,9 +39,8 @@ final class SubtitleFileCompat {
                 fileConverter, "c", InputStream.class, File.class);
         module.addHook("AI subtitle downloaded file compatibility", writeFile, chain -> {
             Object result = chain.proceed();
-            module.ensureFeatureSettings(currentApplication());
             Object value = chain.getArg(1);
-            if (module.isAiSubtitleEnabled() && value instanceof File) {
+            if (module.isOn(Setting.AI_SUBTITLE) && value instanceof File) {
                 normalize((File) value);
             }
             return result;
@@ -170,9 +167,5 @@ final class SubtitleFileCompat {
                 return "";
             }
         }
-    }
-
-    private static Context currentApplication() {
-        return HostApplication.get();
     }
 }

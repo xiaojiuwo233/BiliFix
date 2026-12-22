@@ -4,6 +4,7 @@ import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.MossIdentity;
 import com.xjw.bilifix.in.core.ProtoWire;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
@@ -36,7 +37,7 @@ public final class OfficialMessageHooks {
     public void install() {
         // Keep the white client's build for the private-chat schema. Detail RPCs reject
         // the domestic device identity, but accept the talker IDs returned by this list.
-        mossHub.addOutgoingHeaderRewriter(module::isOfficialMessageFixEnabled,
+        mossHub.addOutgoingHeaderRewriter(Setting.OFFICIAL_MESSAGE_FIX,
                 SESSION_LISTS::contains, headers -> headers.patch(
                         MossIdentity.DEVICE, MossIdentity.DEVICE_MOBI_APP, "android"));
         module.installGroup("legacy IM session lists", this::installLegacyLists);
@@ -61,7 +62,7 @@ public final class OfficialMessageHooks {
 
             @Override
             public boolean matches(String name) {
-                return module.isOfficialMessageFixEnabled()
+                return module.isOn(Setting.OFFICIAL_MESSAGE_FIX)
                         && (name.equals(LEGACY + "GetSessions")
                                 || name.equals(LEGACY + "NewSessions"));
             }

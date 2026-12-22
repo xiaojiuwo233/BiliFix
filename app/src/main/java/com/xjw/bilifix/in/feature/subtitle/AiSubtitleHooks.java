@@ -3,6 +3,7 @@ package com.xjw.bilifix.in.feature.subtitle;
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.MossIdentity;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Method;
 
@@ -21,7 +22,7 @@ public final class AiSubtitleHooks {
     }
 
     public void install() {
-        mossHub.addOutgoingHeaderRewriter(module::isAiSubtitleEnabled,
+        mossHub.addOutgoingHeaderRewriter(Setting.AI_SUBTITLE,
                 DM_VIEW::equals, MossIdentity::useModernVersion);
         module.installGroup("DmView recovered track labels", this::installTrackLabels);
         module.installGroup("AI subtitle file compatibility",
@@ -41,7 +42,7 @@ public final class AiSubtitleHooks {
 
         module.addHook("AI subtitle DmView response", getSubtitle, hookChain -> {
             Object result = hookChain.proceed();
-            if (!module.isAiSubtitleEnabled()) {
+            if (!module.isOn(Setting.AI_SUBTITLE)) {
                 return result;
             }
             try {

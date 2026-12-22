@@ -4,6 +4,7 @@ import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.MossRawRpc;
 import com.xjw.bilifix.in.core.ProtoWire;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
@@ -146,7 +147,7 @@ public final class FoldedCommentHooks {
             loadFoldPage(kind, chain.getThisObject(), request, current[2]);
             return null;
         }
-        if (!module.isFoldedCommentsEnabled()) {
+        if (!module.isOn(Setting.FOLDED_COMMENTS)) {
             return next.proceed(args);
         }
         Object handler = current[2];
@@ -177,7 +178,7 @@ public final class FoldedCommentHooks {
 
     /** Turns a last page that carries a fold card into one whose next offset loads it. */
     private Object offerFolded(Kind kind, Object reply) {
-        if (reply == null || !module.isFoldedCommentsEnabled()) {
+        if (reply == null || !module.isOn(Setting.FOLDED_COMMENTS)) {
             return reply;
         }
         try {

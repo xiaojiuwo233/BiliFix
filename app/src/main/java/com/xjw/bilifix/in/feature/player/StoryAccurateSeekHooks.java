@@ -4,6 +4,7 @@ import android.os.Bundle;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.IjkOptionHub;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -35,7 +36,7 @@ public final class StoryAccurateSeekHooks {
                 load("tv.danmaku.ijk.media.player.IjkMediaPlayerItem"), "isStory");
 
         module.addHook("accurate Story seeks", seek, chain -> {
-            if (!module.isStoryAccurateSeekEnabled() || (boolean) chain.getArg(1)) {
+            if (!module.isOn(Setting.STORY_ACCURATE_SEEK) || (boolean) chain.getArg(1)) {
                 return chain.proceed();
             }
             boolean story = false;
@@ -59,7 +60,7 @@ public final class StoryAccurateSeekHooks {
         });
         // IJK's own reseeks (stream switches) still use the item timeout; bounded, unlike user seeks.
         optionHub.addRewriter(IjkOptionHub.ITEM_OPTIONS, options -> {
-            if (!module.isStoryAccurateSeekEnabled()
+            if (!module.isOn(Setting.STORY_ACCURATE_SEEK)
                     || options.getLong("is_story", 0L) != 1L
                     || options.getLong(TIMEOUT_OPTION, -1L) != HOST_STORY_TIMEOUT_MS) {
                 return null;

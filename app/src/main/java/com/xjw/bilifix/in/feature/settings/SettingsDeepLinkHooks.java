@@ -1,10 +1,10 @@
 package com.xjw.bilifix.in.feature.settings;
 
-import static com.xjw.bilifix.in.feature.settings.SettingsManager.ADVANCED_SETTINGS_FRAGMENT;
-import static com.xjw.bilifix.in.feature.settings.SettingsManager.ARG_BILIFIX_SETTINGS_PAGE;
+import static com.xjw.bilifix.in.core.ModuleConstants.TARGET_PACKAGE;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Toast;
 
@@ -12,8 +12,11 @@ import com.xjw.bilifix.in.core.HookApi;
 
 import java.lang.reflect.Method;
 
-/** Routes the BiliFix deeplink into the host application's native settings activity. */
+/** Opens the BiliFix settings page for {@code bilibili://home/bf_settings}. */
 final class SettingsDeepLinkHooks {
+    private static final String SETTINGS_ACTIVITY =
+            "com.bilibili.app.preferences.BiliPreferencesActivity";
+
     private final HookApi module;
 
     SettingsDeepLinkHooks(HookApi module) {
@@ -21,42 +24,29 @@ final class SettingsDeepLinkHooks {
     }
 
     void install(ClassLoader classLoader) {
-        try {
-            installHooks(classLoader);
-            module.info("hook group ready: BiliFix settings deeplink");
-        } catch (Throwable throwable) {
-            module.error("hook group unavailable: BiliFix settings deeplink", throwable);
-        }
+        module.installGroup("BiliFix settings deeplink", () -> installHooks(classLoader));
     }
 
     private void installHooks(ClassLoader classLoader) throws Throwable {
-        Class<?> handlerClass = module.load(classLoader,
-                "tv.danmaku.bili.ui.intent.IntentHandlerActivity");
-        Class<?> settingsActivityClass = module.load(classLoader,
-                "com.bilibili.app.preferences.BiliPreferencesActivity");
         Method dispatch = module.declaredMethod(
-                handlerClass, "y6", Intent.class, boolean.class);
-        Method showFragment = module.declaredMethod(settingsActivityClass, "Q6",
-                CharSequence.class, String.class, Bundle.class, boolean.class);
+                module.load(classLoader, "tv.danmaku.bili.ui.intent.IntentHandlerActivity"),
+                "y6", Intent.class, boolean.class);
+        Method showFragment = module.declaredMethod(module.load(classLoader, SETTINGS_ACTIVITY),
+                "Q6", CharSequence.class, String.class, Bundle.class, boolean.class);
 
         module.addHook("IntentHandlerActivity.y6 BiliFix settings", dispatch, chain -> {
-            Intent origin = (Intent) chain.getArg(0);
-            if (!SettingsDeepLink.matches(origin)) {
+            if (!matches((Intent) chain.getArg(0))) {
                 return chain.proceed();
             }
-            Object receiver = chain.getThisObject();
-            if (!(receiver instanceof Activity)) {
-                module.warn("settings deeplink ignored: handler is not an Activity: "
-                        + summarizeObject(receiver));
-                return chain.proceed();
-            }
-            Activity activity = (Activity) receiver;
+            Activity activity = (Activity) chain.getThisObject();
             try {
-                module.info("settings deeplink matched: uri=" + SettingsDeepLink.URI
-                        + " foreground=" + chain.getArg(1));
-                activity.startActivity(SettingsDeepLink.settingsPageIntent());
+                activity.startActivity(new Intent()
+                        .setClassName(TARGET_PACKAGE, SETTINGS_ACTIVITY)
+                        .putExtra("extra:key:fragment", SettingsUiHooks.PAGE_FRAGMENT)
+                        .putExtra("extra:key:title", "BiliFix")
+                        .putExtra(SettingsUiHooks.ARG_PAGE, true));
                 activity.finish();
-                module.info("settings deeplink opened BiliFix settings page");
+                module.info("settings deeplink opened: foreground=" + chain.getArg(1));
                 return null;
             } catch (Throwable throwable) {
                 module.error("settings deeplink launch failed", throwable);
@@ -65,39 +55,31 @@ final class SettingsDeepLinkHooks {
             }
         });
 
-        module.addHook("BiliPreferencesActivity.Q6 BiliFix arguments",
-                showFragment, chain -> {
-                    Object receiver = chain.getThisObject();
-                    if (!(receiver instanceof Activity)) {
-                        return chain.proceed();
-                    }
-                    Intent intent = ((Activity) receiver).getIntent();
-                    String fragmentName = String.valueOf(chain.getArg(1));
-                    if (intent == null
-                            || !intent.getBooleanExtra(ARG_BILIFIX_SETTINGS_PAGE, false)
-                            || !ADVANCED_SETTINGS_FRAGMENT.equals(fragmentName)) {
-                        return chain.proceed();
-                    }
-                    Bundle fragmentArguments = chain.getArg(2) instanceof Bundle
-                            ? new Bundle((Bundle) chain.getArg(2))
-                            : new Bundle();
-                    fragmentArguments.putBoolean(ARG_BILIFIX_SETTINGS_PAGE, true);
-                    Object[] arguments = chain.getArgs().toArray();
-                    arguments[2] = fragmentArguments;
-                    module.info("settings deeplink fragment arguments injected: fragment="
-                            + fragmentName);
-                    return chain.proceed(arguments);
-                });
+        // The activity passes only its own arguments on to the fragment, so add ours.
+        module.addHook("BiliPreferencesActivity.Q6 BiliFix arguments", showFragment, chain -> {
+            Intent intent = ((Activity) chain.getThisObject()).getIntent();
+            if (intent == null || !intent.getBooleanExtra(SettingsUiHooks.ARG_PAGE, false)
+                    || !SettingsUiHooks.PAGE_FRAGMENT.equals(chain.getArg(1))) {
+                return chain.proceed();
+            }
+            Bundle original = (Bundle) chain.getArg(2);
+            Bundle fragmentArguments = original == null ? new Bundle() : new Bundle(original);
+            fragmentArguments.putBoolean(SettingsUiHooks.ARG_PAGE, true);
+            Object[] arguments = chain.getArgs().toArray();
+            arguments[2] = fragmentArguments;
+            return chain.proceed(arguments);
+        });
     }
 
-    private static String summarizeObject(Object value) {
-        if (value == null) {
-            return "null";
+    private static boolean matches(Intent intent) {
+        Uri uri = intent.getData();
+        if (uri == null) {
+            // The host takes links from this extra as well.
+            String extra = intent.getStringExtra("uri");
+            uri = extra == null ? Uri.EMPTY : Uri.parse(extra);
         }
-        try {
-            return "class=" + value.getClass().getName() + " value=" + value;
-        } catch (Throwable throwable) {
-            return "class=" + value.getClass().getName() + " value=<toString failed>";
-        }
+        return "bilibili".equalsIgnoreCase(uri.getScheme())
+                && "home".equalsIgnoreCase(uri.getHost())
+                && "/bf_settings".equals(uri.getPath());
     }
 }

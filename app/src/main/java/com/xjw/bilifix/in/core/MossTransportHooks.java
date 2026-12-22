@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /** Rewrites Moss request headers right before sending, on both transports of the host. */
@@ -35,19 +34,19 @@ public final class MossTransportHooks {
         void rewrite(Headers headers) throws Throwable;
     }
 
-    private static final class Scope {
-        final BooleanSupplier enabled;
+    private final class Scope {
+        final Setting setting;
         final Predicate<String> matches;
         final Rewriter rewriter;
 
-        Scope(BooleanSupplier enabled, Predicate<String> matches, Rewriter rewriter) {
-            this.enabled = enabled;
+        Scope(Setting setting, Predicate<String> matches, Rewriter rewriter) {
+            this.setting = setting;
             this.matches = matches;
             this.rewriter = rewriter;
         }
 
         boolean wants(String rpc) {
-            return enabled.getAsBoolean() && matches.test(rpc);
+            return module.isOn(setting) && matches.test(rpc);
         }
     }
 
@@ -61,8 +60,8 @@ public final class MossTransportHooks {
         this.loader = loader;
     }
 
-    void add(BooleanSupplier enabled, Predicate<String> matches, Rewriter rewriter) {
-        scopes.add(new Scope(enabled, matches, rewriter));
+    void add(Setting setting, Predicate<String> matches, Rewriter rewriter) {
+        scopes.add(new Scope(setting, matches, rewriter));
     }
 
     boolean isEmpty() {
@@ -143,7 +142,7 @@ public final class MossTransportHooks {
 
     private boolean isAnyEnabled() {
         for (Scope scope : scopes) {
-            if (scope.enabled.getAsBoolean()) {
+            if (module.isOn(scope.setting)) {
                 return true;
             }
         }

@@ -4,17 +4,15 @@ import static com.xjw.bilifix.in.core.ModuleConstants.TARGET_PACKAGE;
 import static com.xjw.bilifix.in.core.ModuleConstants.WEB_PROCESS;
 
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -25,6 +23,7 @@ import com.xjw.bilifix.in.core.HostVersion;
 import com.xjw.bilifix.in.core.IjkOptionHub;
 import com.xjw.bilifix.in.core.MossHookHub;
 import com.xjw.bilifix.in.core.RestHookHub;
+import com.xjw.bilifix.in.core.Setting;
 import com.xjw.bilifix.in.feature.article.ArticleHooks;
 import com.xjw.bilifix.in.feature.article.DynamicArticleIdentityHooks;
 import com.xjw.bilifix.in.feature.comment.FoldedCommentHooks;
@@ -46,14 +45,11 @@ import com.xjw.bilifix.in.feature.webview.WebViewThemeHooks;
 public final class BiliFixModule extends XposedModule implements HookApi {
     private static final String TAG = "BiliFix.In";
     private final AtomicBoolean hooksInstalled = new AtomicBoolean(false);
-    private final AtomicBoolean postPackageInitializationScheduled =
-            new AtomicBoolean(false);
-    private final AtomicBoolean runtimeStateLogged = new AtomicBoolean(false);
-    private final SettingsManager settingsManager = new SettingsManager(this);
+    private final SettingsManager settingsManager =
+            new SettingsManager(this, () -> installEnabledFeatures("settings-change"));
     private final List<XposedInterface.HookHandle> hookHandles = new ArrayList<>();
-    private final List<Feature> features = new ArrayList<>();
-    private volatile Handler mainHandler;
-    private volatile SystemShareHooks systemShareHooks;
+    private final List<Feature> pendingFeatures = new ArrayList<>();
+    private SystemShareHooks systemShareHooks;
     private IpLocationHooks ipLocationHooks;
     private volatile HostVersion hostVersion;
     private volatile ClassLoader hostClassLoader;
@@ -66,7 +62,6 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
         processName = param.getProcessName();
-        mainHandler = new Handler(Looper.getMainLooper());
         info("module loaded: version=" + BuildConfig.VERSION_NAME
                 + " versionCode=" + BuildConfig.VERSION_CODE
                 + " process=" + processName
@@ -109,7 +104,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         }
 
         settingsManager.preload(param.getApplicationInfo());
-        installApplicationSettingsHook(classLoader);
+        installApplicationHook(classLoader);
         hostClassLoader = classLoader;
         mossHub = new MossHookHub(this, classLoader);
         restHub = new RestHookHub(this, classLoader);
@@ -118,11 +113,9 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         if (mainProcess) {
             settingsManager.installUiHooks(classLoader);
         }
-        settingsManager.setChangeListener(() -> installEnabledFeatures("settings-change"));
         installEnabledFeatures("package-ready");
 
         info("hook installation finished: installed=" + hookHandles.size());
-        schedulePostPackageInitialization();
     }
 
     private void registerFeatures(boolean mainProcess) {
@@ -130,107 +123,105 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         MossHookHub moss = mossHub;
         RestHookHub rest = restHub;
         IjkOptionHub ijkOptions = ijkOptionHub;
-        features.add(new Feature("WebView theme",
-                () -> settingsManager.isRelationFixEnabled()
-                        || settingsManager.isWalletFixEnabled(),
-                () -> new WebViewThemeHooks(this, classLoader).install()));
-        features.add(new Feature("compat fixes",
-                () -> settingsManager.isRegionFixEnabled()
-                        || settingsManager.isRelationFixEnabled()
-                        || settingsManager.isWalletFixEnabled(),
-                () -> new CompatFeatureHooks(this, classLoader, rest).install()));
-        features.add(new Feature("paid emoticon",
-                settingsManager::isPaidEmoticonFixEnabled,
-                () -> new PaidEmoticonHooks(this, classLoader, rest).install()));
-        features.add(new Feature("comment IP location",
-                settingsManager::isCommentIpLocationEnabled,
-                () -> ipLocationHooks().installComment()));
-        if (mainProcess) {
-            features.add(new Feature("audio/video sync",
-                    settingsManager::isAudioVideoSyncEnabled,
-                    () -> new AudioVideoSyncHooks(this, ijkOptions).install()));
-            features.add(new Feature("Story playback recovery",
-                    settingsManager::isStoryPlaybackRecoveryEnabled,
-                    () -> new StoryPlaybackRecoveryHooks(this, classLoader).install()));
-            features.add(new Feature("playback route switch",
-                    settingsManager::isPlaybackRouteSwitchEnabled,
-                    () -> new PlaybackRouteHooks(this, classLoader).install()));
-            features.add(new Feature("Story accurate seek",
-                    settingsManager::isStoryAccurateSeekEnabled,
-                    () -> new StoryAccurateSeekHooks(this, classLoader, ijkOptions).install()));
-            features.add(new Feature("profile IP location",
-                    () -> settingsManager.isProfileIpLocationEnabled()
-                            || settingsManager.isSpaceDomesticModulesEnabled(),
-                    () -> ipLocationHooks().installProfile()));
-            features.add(new Feature("dynamic article",
-                    settingsManager::isDynamicArticleFixEnabled,
-                    () -> new DynamicArticleIdentityHooks(this, classLoader, moss).install()));
-            features.add(new Feature("comment translation",
-                    settingsManager::isAiCommentTranslationEnabled,
-                    () -> new CommentTranslationHooks(this, classLoader).install()));
-            features.add(new Feature("folded comments",
-                    settingsManager::isFoldedCommentsEnabled,
-                    () -> new FoldedCommentHooks(this, classLoader, moss).install()));
-            features.add(new Feature("domestic feed",
-                    settingsManager::isDomesticFeedEnabled,
-                    () -> new DomesticFeedHooks(this, classLoader, rest).install()));
-            features.add(new Feature("official messages",
-                    settingsManager::isOfficialMessageFixEnabled,
-                    () -> new OfficialMessageHooks(this, classLoader, moss).install()));
-            features.add(new Feature("AI subtitle",
-                    settingsManager::isAiSubtitleEnabled,
-                    () -> new AiSubtitleHooks(this, classLoader, moss).install()));
-            features.add(new Feature("system share",
-                    settingsManager::isSystemShareEnabled,
-                    () -> {
-                        SystemShareHooks shareHooks = new SystemShareHooks(this, classLoader);
-                        systemShareHooks = shareHooks;
-                        shareHooks.install();
-                        if (HostApplication.get() != null) {
-                            shareHooks.installDeferredCommentHooks();
-                        }
-                    }));
-        } else {
-            features.add(new Feature("article",
-                    settingsManager::isArticleFixEnabled,
-                    () -> new ArticleHooks(this, classLoader).install()));
-        }
-    }
-
-    private synchronized void installEnabledFeatures(String reason) {
-        if (hostClassLoader == null) {
+        feature("WebView theme",
+                () -> new WebViewThemeHooks(this, classLoader).install(),
+                Setting.RELATION_FIX, Setting.WALLET_FIX);
+        feature("compat fixes",
+                () -> new CompatFeatureHooks(this, classLoader, rest).install(),
+                Setting.REGION_FIX, Setting.RELATION_FIX, Setting.WALLET_FIX);
+        feature("paid emoticon",
+                () -> new PaidEmoticonHooks(this, classLoader, rest).install(),
+                Setting.PAID_EMOTICON_FIX);
+        feature("comment IP location",
+                () -> ipLocationHooks().installComment(),
+                Setting.COMMENT_IP_LOCATION);
+        if (!mainProcess) {
+            feature("article",
+                    () -> new ArticleHooks(this, classLoader).install(),
+                    Setting.ARTICLE_FIX);
             return;
         }
-        int installedBefore = hookHandles.size();
-        int featuresInstalled = 0;
-        for (Feature feature : features) {
-            if (feature.installed || !feature.enabled.getAsBoolean()) {
-                continue;
+        feature("audio/video sync",
+                () -> new AudioVideoSyncHooks(this, ijkOptions).install(),
+                Setting.AUDIO_VIDEO_SYNC);
+        feature("Story playback recovery",
+                () -> new StoryPlaybackRecoveryHooks(this, classLoader).install(),
+                Setting.STORY_PLAYBACK_RECOVERY);
+        feature("playback route switch",
+                () -> new PlaybackRouteHooks(this, classLoader).install(),
+                Setting.PLAYBACK_ROUTE_SWITCH);
+        feature("Story accurate seek",
+                () -> new StoryAccurateSeekHooks(this, classLoader, ijkOptions).install(),
+                Setting.STORY_ACCURATE_SEEK);
+        feature("profile",
+                () -> ipLocationHooks().installProfile(),
+                Setting.PROFILE_IP_LOCATION, Setting.SPACE_DOMESTIC_MODULES);
+        feature("dynamic article",
+                () -> new DynamicArticleIdentityHooks(this, classLoader, moss).install(),
+                Setting.DYNAMIC_ARTICLE_FIX);
+        feature("comment translation",
+                () -> new CommentTranslationHooks(this, classLoader).install(),
+                Setting.AI_COMMENT_TRANSLATION);
+        feature("folded comments",
+                () -> new FoldedCommentHooks(this, classLoader, moss).install(),
+                Setting.FOLDED_COMMENTS);
+        feature("domestic feed",
+                () -> new DomesticFeedHooks(this, classLoader, rest).install(),
+                Setting.DOMESTIC_FEED);
+        feature("official messages",
+                () -> new OfficialMessageHooks(this, classLoader, moss).install(),
+                Setting.OFFICIAL_MESSAGE_FIX);
+        feature("AI subtitle",
+                () -> new AiSubtitleHooks(this, classLoader, moss).install(),
+                Setting.AI_SUBTITLE);
+        feature("system share", () -> {
+            systemShareHooks = new SystemShareHooks(this, classLoader);
+            systemShareHooks.install();
+            if (HostApplication.get() != null) {
+                systemShareHooks.installDeferredCommentHooks();
             }
-            feature.installed = true;
-            featuresInstalled++;
-            try {
-                feature.installer.run();
-                info("feature installed: " + feature.name + " reason=" + reason);
-            } catch (Throwable throwable) {
-                error("feature installation failed: " + feature.name, throwable);
+        }, Setting.SYSTEM_SHARE);
+    }
+
+    /** Registers hooks to install once any of the given switches is on. */
+    private void feature(String name, ThrowingAction installer, Setting... settings) {
+        pendingFeatures.add(new Feature(name, installer, settings));
+    }
+
+    private void installEnabledFeatures(String reason) {
+        int hooksBefore = hookHandles.size();
+        int installed = 0;
+        for (Iterator<Feature> iterator = pendingFeatures.iterator(); iterator.hasNext(); ) {
+            Feature feature = iterator.next();
+            if (isAnyOn(feature.settings())) {
+                iterator.remove();
+                installed++;
+                installGroup(feature.name(), feature.installer());
             }
         }
-        if (featuresInstalled == 0) {
+        if (installed == 0) {
             return;
         }
         mossHub.install();
         restHub.install();
         ijkOptionHub.install();
-        info("feature installation pass finished: reason=" + reason
-                + " features=" + featuresInstalled
-                + " hooksAdded=" + (hookHandles.size() - installedBefore)
+        info("features installed: reason=" + reason + " features=" + installed
+                + " hooksAdded=" + (hookHandles.size() - hooksBefore)
                 + " hooksTotal=" + hookHandles.size());
+    }
+
+    private boolean isAnyOn(Setting... settings) {
+        for (Setting setting : settings) {
+            if (settingsManager.isOn(setting)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
      * The profile and comment features share one instance (request scope, REST hooks).
-     * Only reached from feature installers, which run under installEnabledFeatures' lock.
+     * Only reached from feature installers, which run on the main thread.
      */
     private IpLocationHooks ipLocationHooks() {
         if (ipLocationHooks == null) {
@@ -239,96 +230,19 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         return ipLocationHooks;
     }
 
-    private static final class Feature {
-        private final String name;
-        private final BooleanSupplier enabled;
-        private final ThrowingAction installer;
-        private boolean installed;
-
-        private Feature(String name, BooleanSupplier enabled, ThrowingAction installer) {
-            this.name = name;
-            this.enabled = enabled;
-            this.installer = installer;
-        }
+    private record Feature(String name, ThrowingAction installer, Setting... settings) {
     }
 
-    private void installApplicationSettingsHook(ClassLoader classLoader) {
-        initializeCurrentApplication("package-ready", true);
-        installGroup("early settings initialization", () -> {
-            Class<?> applicationClass = load(classLoader, "tv.danmaku.bili.l");
-            Method onCreate = declaredMethod(applicationClass, "onCreate");
-            addHook("BiliApplication.onCreate settings", onCreate, chain -> {
-                Object result = chain.proceed();
-                Object application = chain.getThisObject();
-                if (application instanceof Context) {
-                    Context context = (Context) application;
-                    registerSettingsReceiver(context);
-                    ensureSettingsLoaded(context);
-                    info("settings initialized from application onCreate");
-                }
-                logRuntimeState();
-                SystemShareHooks shareHooks = systemShareHooks;
-                if (shareHooks != null) {
-                    mainHandler.post(shareHooks::installDeferredCommentHooks);
-                }
-                return result;
-            });
-        });
-    }
-
-    private boolean initializeCurrentApplication(String source, boolean reportNotReady) {
-        Context context = HostApplication.get();
-        if (context != null) {
-            registerSettingsReceiver(context);
-            ensureSettingsLoaded(context);
-            info("settings initialized from current application: source=" + source);
-            return true;
-        }
-        if (reportNotReady) {
-            debug("current application not ready: source=" + source);
-        }
-        return false;
-    }
-
-    private void schedulePostPackageInitialization() {
-        if (!postPackageInitializationScheduled.compareAndSet(false, true)) {
-            return;
-        }
-        try {
-            mainHandler.post(() -> runPostPackageInitialization(1));
-            debug("post-package initialization scheduled on main looper");
-        } catch (Throwable throwable) {
-            postPackageInitializationScheduled.set(false);
-            error("post-package initialization scheduling failed", throwable);
-        }
-    }
-
-    private void runPostPackageInitialization(int attempt) {
-        boolean applicationReady = initializeCurrentApplication(
-                "main-looper-" + attempt, attempt == 1);
-        if (!applicationReady && attempt < 40) {
-            mainHandler.postDelayed(
-                    () -> runPostPackageInitialization(attempt + 1), 50L);
-            return;
-        }
-        if (!applicationReady) {
-            warn("settings post-package initialization timed out; "
-                    + "next feature context will retry");
-        }
-        logRuntimeState();
-        SystemShareHooks shareHooks = systemShareHooks;
-        if (shareHooks != null) {
-            shareHooks.installDeferredCommentHooks();
-        }
-    }
-
-    private void logRuntimeState() {
-        if (!runtimeStateLogged.compareAndSet(false, true)) {
-            return;
-        }
-        info("module runtime state: version=" + BuildConfig.VERSION_NAME
-                + " process=" + processName
-                + " verboseLogging=" + settingsManager.isVerboseLoggingEnabled());
+    private void installApplicationHook(ClassLoader classLoader) {
+        installGroup("application start", () -> addHook("BiliApplication.onCreate",
+                declaredMethod(load(classLoader, "tv.danmaku.bili.l"), "onCreate"), chain -> {
+                    Object result = chain.proceed();
+                    settingsManager.attach((Context) chain.getThisObject());
+                    if (systemShareHooks != null) {
+                        systemShareHooks.installDeferredCommentHooks();
+                    }
+                    return result;
+                }));
     }
 
     @Override
@@ -341,121 +255,8 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     }
 
     @Override
-    public void ensureFeatureSettings(Context context) {
-        settingsManager.ensureFeatureSettings(context);
-    }
-
-    private void registerSettingsReceiver(Context context) {
-        settingsManager.registerReceiver(context);
-    }
-
-    private void ensureSettingsLoaded(Context context) {
-        settingsManager.ensureLoaded(context);
-    }
-
-    @Override
-    public boolean isArticleFixEnabled() {
-        return settingsManager.isArticleFixEnabled();
-    }
-
-    @Override
-    public boolean isDynamicArticleFixEnabled() {
-        return settingsManager.isDynamicArticleFixEnabled();
-    }
-
-    @Override
-    public boolean isImagePreviewEnabled() {
-        return settingsManager.isImagePreviewEnabled();
-    }
-
-    @Override
-    public boolean isRegionFixEnabled() {
-        return settingsManager.isRegionFixEnabled();
-    }
-
-    @Override
-    public boolean isRelationFixEnabled() {
-        return settingsManager.isRelationFixEnabled();
-    }
-
-    @Override
-    public boolean isWalletFixEnabled() {
-        return settingsManager.isWalletFixEnabled();
-    }
-
-    @Override
-    public boolean isProfileIpLocationEnabled() {
-        return settingsManager.isProfileIpLocationEnabled();
-    }
-
-    @Override
-    public boolean isCommentIpLocationEnabled() {
-        return settingsManager.isCommentIpLocationEnabled();
-    }
-
-    @Override
-    public boolean isSpaceDomesticModulesEnabled() {
-        return settingsManager.isSpaceDomesticModulesEnabled();
-    }
-
-    @Override
-    public boolean isAiSubtitleEnabled() {
-        return settingsManager.isAiSubtitleEnabled();
-    }
-
-    @Override
-    public boolean isAiCommentTranslationEnabled() {
-        return settingsManager.isAiCommentTranslationEnabled();
-    }
-
-    @Override
-    public boolean isPaidEmoticonFixEnabled() {
-        return settingsManager.isPaidEmoticonFixEnabled();
-    }
-
-    @Override
-    public boolean isSystemShareEnabled() {
-        return settingsManager.isSystemShareEnabled();
-    }
-
-    @Override
-    public boolean isAudioVideoSyncEnabled() {
-        return settingsManager.isAudioVideoSyncEnabled();
-    }
-
-    @Override
-    public boolean isStoryPlaybackRecoveryEnabled() {
-        return settingsManager.isStoryPlaybackRecoveryEnabled();
-    }
-
-    @Override
-    public boolean isPlaybackRouteSwitchEnabled() {
-        return settingsManager.isPlaybackRouteSwitchEnabled();
-    }
-
-    @Override
-    public boolean isStoryAccurateSeekEnabled() {
-        return settingsManager.isStoryAccurateSeekEnabled();
-    }
-
-    @Override
-    public boolean isFoldedCommentsEnabled() {
-        return settingsManager.isFoldedCommentsEnabled();
-    }
-
-    @Override
-    public boolean isDomesticFeedEnabled() {
-        return settingsManager.isDomesticFeedEnabled();
-    }
-
-    @Override
-    public boolean isOfficialMessageFixEnabled() {
-        return settingsManager.isOfficialMessageFixEnabled();
-    }
-
-    @Override
-    public boolean isVerboseLoggingEnabled() {
-        return settingsManager.isVerboseLoggingEnabled();
+    public boolean isOn(Setting setting) {
+        return settingsManager.isOn(setting);
     }
 
     @Override
@@ -466,7 +267,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     @Override
     public Class<?> load(ClassLoader classLoader, String name) throws ClassNotFoundException {
         Class<?> result = Class.forName(name, false, classLoader);
-        if (settingsManager.isVerboseLoggingEnabled()) {
+        if (isVerboseLoggingEnabled()) {
             debug("resolved class: " + name + " -> " + result);
         }
         return result;
@@ -477,7 +278,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
             throws NoSuchMethodException {
         Method method = owner.getDeclaredMethod(name, parameterTypes);
         method.setAccessible(true);
-        if (settingsManager.isVerboseLoggingEnabled()) {
+        if (isVerboseLoggingEnabled()) {
             debug("resolved method: " + method);
         }
         return method;
@@ -488,7 +289,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
             throws NoSuchMethodException {
         Method method = owner.getMethod(name, parameterTypes);
         method.setAccessible(true);
-        if (settingsManager.isVerboseLoggingEnabled()) {
+        if (isVerboseLoggingEnabled()) {
             debug("resolved public method: " + method);
         }
         return method;
@@ -498,7 +299,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     public Field declaredField(Class<?> owner, String name) throws NoSuchFieldException {
         Field field = owner.getDeclaredField(name);
         field.setAccessible(true);
-        if (settingsManager.isVerboseLoggingEnabled()) {
+        if (isVerboseLoggingEnabled()) {
             debug("resolved field: " + field);
         }
         return field;
@@ -545,7 +346,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     }
 
     private void writeLog(int priority, String message, Throwable throwable) {
-        if (priority == Log.DEBUG && !settingsManager.isVerboseLoggingEnabled()) {
+        if (priority == Log.DEBUG && !isVerboseLoggingEnabled()) {
             return;
         }
         String processMessage = "[" + processName + "] " + message;

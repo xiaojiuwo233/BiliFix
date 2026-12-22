@@ -11,8 +11,8 @@ import android.widget.Toast;
 
 import com.xjw.bilifix.in.R;
 import com.xjw.bilifix.in.core.HookApi;
-import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.ProtoWire;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
@@ -191,10 +191,9 @@ public final class CommentTranslationHooks {
             module.addHook("comment translation switch mapper " + method.getName(),
                     method, chain -> {
                         Object result = chain.proceed();
-                        if (!module.isAiCommentTranslationEnabled()) {
+                        if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
                             return result;
                         }
-                        module.ensureFeatureSettings(HostApplication.get());
                         try {
                             Object replyInfo = chain.getArg(0);
                             long rpid = ((Number) module.invoke(
@@ -256,8 +255,7 @@ public final class CommentTranslationHooks {
         Method target = showMenu;
         module.addHook("comment translation common menu source", target, chain -> {
             Context menuContext = (Context) chain.getArg(0);
-            module.ensureFeatureSettings(menuContext);
-            if (!module.isAiCommentTranslationEnabled()) {
+            if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
                 return chain.proceed();
             }
             Object commentItem = chain.getArg(2);
@@ -301,8 +299,7 @@ public final class CommentTranslationHooks {
                             + handlerClass.getSimpleName() + "." + target.getName(),
                     target, chain -> {
                     View view = (View) chain.getArg(5);
-                    module.ensureFeatureSettings(view.getContext());
-                    if (!module.isAiCommentTranslationEnabled()
+                    if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)
                             || !(view instanceof TextView)) {
                         return chain.proceed();
                     }
@@ -438,10 +435,9 @@ public final class CommentTranslationHooks {
         bind.setAccessible(true);
         module.addHook("comment translation bind " + handlerClass.getSimpleName(),
                 bind, chain -> {
-                    if (!module.isAiCommentTranslationEnabled()) {
+                    if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
                         return chain.proceed();
                     }
-                    module.ensureFeatureSettings(HostApplication.get());
                     Object commentItem = chain.getArg(0);
                     TextView textView;
                     long rpid;
@@ -491,7 +487,7 @@ public final class CommentTranslationHooks {
                                     + " source="
                                     + (rendered instanceof CharSequence ? "view" : "raw"));
                         }
-                        if (module.isAiCommentTranslationEnabled()
+                        if (module.isOn(Setting.AI_COMMENT_TRANSLATION)
                                 && displayState.showingTranslation) {
                             setDisplayText(textView, state.translatedText);
                             module.debug("comment translated text restored after bind: rpid="

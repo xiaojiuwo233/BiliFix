@@ -1,11 +1,10 @@
 package com.xjw.bilifix.in.feature.emoticon;
 
-import android.content.Context;
 import android.net.Uri;
 
 import com.xjw.bilifix.in.core.HookApi;
-import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.RestHookHub;
+import com.xjw.bilifix.in.core.Setting;
 
 import java.lang.reflect.Method;
 import java.util.Map;
@@ -54,8 +53,7 @@ public final class PaidEmoticonHooks {
             @Override
             public Object around(String url, String verb, XposedInterface.Chain chain,
                     Object[] args, RestHookHub.Next next) throws Throwable {
-                module.ensureFeatureSettings(currentApplication());
-                if (!module.isPaidEmoticonFixEnabled()) {
+                if (!module.isOn(Setting.PAID_EMOTICON_FIX)) {
                     return next.proceed(args);
                 }
                 Uri uri = Uri.parse(url);
@@ -73,7 +71,7 @@ public final class PaidEmoticonHooks {
 
         restHub.addCommonParamListener(value -> {
             String source = requestScope.get();
-            if (source == null || !module.isPaidEmoticonFixEnabled()) {
+            if (source == null || !module.isOn(Setting.PAID_EMOTICON_FIX)) {
                 return;
             }
             if (!(value instanceof Map)) {
@@ -108,7 +106,7 @@ public final class PaidEmoticonHooks {
 
         restHub.addUserAgentRewriter(original -> {
             String source = requestScope.get();
-            if (source == null || !module.isPaidEmoticonFixEnabled()) {
+            if (source == null || !module.isOn(Setting.PAID_EMOTICON_FIX)) {
                 return original;
             }
             String rewritten = rewriteUserAgent(original);
@@ -151,10 +149,6 @@ public final class PaidEmoticonHooks {
                 .replace("channel/biliintl", "channel/" + CHANNEL);
     }
 
-    private Context currentApplication() {
-        return HostApplication.get();
-    }
-
     private static String identity() {
         return MOBI_APP + "/" + BUILD + "/" + CHANNEL + "/version=" + VERSION_NAME;
     }
@@ -162,5 +156,4 @@ public final class PaidEmoticonHooks {
     private static String summarize(Object value) {
         return value == null ? "null" : value.getClass().getName();
     }
-
 }

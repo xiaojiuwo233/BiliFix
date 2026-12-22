@@ -1,9 +1,9 @@
 package com.xjw.bilifix.in.core;
 
-import android.content.Context;
-
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -19,49 +19,11 @@ import io.github.libxposed.api.XposedInterface;
 public interface HookApi {
     HostVersion hostVersion();
 
-    void ensureFeatureSettings(Context context);
+    boolean isOn(Setting setting);
 
-    boolean isArticleFixEnabled();
-
-    boolean isDynamicArticleFixEnabled();
-
-    boolean isImagePreviewEnabled();
-
-    boolean isRegionFixEnabled();
-
-    boolean isRelationFixEnabled();
-
-    boolean isWalletFixEnabled();
-
-    boolean isProfileIpLocationEnabled();
-
-    boolean isCommentIpLocationEnabled();
-
-    boolean isSpaceDomesticModulesEnabled();
-
-    boolean isAiSubtitleEnabled();
-
-    boolean isAiCommentTranslationEnabled();
-
-    boolean isPaidEmoticonFixEnabled();
-
-    boolean isSystemShareEnabled();
-
-    boolean isAudioVideoSyncEnabled();
-
-    boolean isStoryPlaybackRecoveryEnabled();
-
-    boolean isPlaybackRouteSwitchEnabled();
-
-    boolean isStoryAccurateSeekEnabled();
-
-    boolean isFoldedCommentsEnabled();
-
-    boolean isDomesticFeedEnabled();
-
-    boolean isOfficialMessageFixEnabled();
-
-    boolean isVerboseLoggingEnabled();
+    default boolean isVerboseLoggingEnabled() {
+        return isOn(Setting.VERBOSE_LOGGING);
+    }
 
     /**
      * 改 proceed() 真正执行的那份原方法。
@@ -130,6 +92,24 @@ public interface HookApi {
                     @Override
                     protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
                         return size() > maxEntries;
+                    }
+                });
+    }
+
+    /** Implements a host interface; {@code handler} only sees that interface's own methods. */
+    static Object implement(Class<?> type, InvocationHandler handler) {
+        return Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
+                (proxy, method, args) -> {
+                    if (method.getDeclaringClass() != Object.class) {
+                        return handler.invoke(proxy, method, args);
+                    }
+                    switch (method.getName()) {
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            return "BiliFix " + type.getSimpleName();
                     }
                 });
     }
