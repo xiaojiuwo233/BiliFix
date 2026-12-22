@@ -13,12 +13,12 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 
 import com.xjw.bilifix.in.core.HookApi;
-import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.HostVersion;
 import com.xjw.bilifix.in.core.IjkOptionHub;
 import com.xjw.bilifix.in.core.MossHookHub;
@@ -47,9 +47,8 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     private final AtomicBoolean hooksInstalled = new AtomicBoolean(false);
     private final SettingsManager settingsManager =
             new SettingsManager(this, () -> installEnabledFeatures("settings-change"));
-    private final List<XposedInterface.HookHandle> hookHandles = new ArrayList<>();
+    private final AtomicInteger hookCount = new AtomicInteger();
     private final List<Feature> pendingFeatures = new ArrayList<>();
-    private SystemShareHooks systemShareHooks;
     private IpLocationHooks ipLocationHooks;
     private volatile HostVersion hostVersion;
     private volatile ClassLoader hostClassLoader;
@@ -115,7 +114,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         }
         installEnabledFeatures("package-ready");
 
-        info("hook installation finished: installed=" + hookHandles.size());
+        info("hook installation finished: installed=" + hookCount);
     }
 
     private void registerFeatures(boolean mainProcess) {
@@ -174,13 +173,9 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         feature("AI subtitle",
                 () -> new AiSubtitleHooks(this, classLoader, moss).install(),
                 Setting.AI_SUBTITLE);
-        feature("system share", () -> {
-            systemShareHooks = new SystemShareHooks(this, classLoader);
-            systemShareHooks.install();
-            if (HostApplication.get() != null) {
-                systemShareHooks.installDeferredCommentHooks();
-            }
-        }, Setting.SYSTEM_SHARE);
+        feature("system share",
+                () -> new SystemShareHooks(this, classLoader).install(),
+                Setting.SYSTEM_SHARE);
     }
 
     /** Registers hooks to install once any of the given switches is on. */
@@ -189,7 +184,7 @@ public final class BiliFixModule extends XposedModule implements HookApi {
     }
 
     private void installEnabledFeatures(String reason) {
-        int hooksBefore = hookHandles.size();
+        int hooksBefore = hookCount.get();
         int installed = 0;
         for (Iterator<Feature> iterator = pendingFeatures.iterator(); iterator.hasNext(); ) {
             Feature feature = iterator.next();
@@ -206,8 +201,8 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         restHub.install();
         ijkOptionHub.install();
         info("features installed: reason=" + reason + " features=" + installed
-                + " hooksAdded=" + (hookHandles.size() - hooksBefore)
-                + " hooksTotal=" + hookHandles.size());
+                + " hooksAdded=" + (hookCount.get() - hooksBefore)
+                + " hooksTotal=" + hookCount);
     }
 
     private boolean isAnyOn(Setting... settings) {
@@ -238,9 +233,6 @@ public final class BiliFixModule extends XposedModule implements HookApi {
                 declaredMethod(load(classLoader, "tv.danmaku.bili.l"), "onCreate"), chain -> {
                     Object result = chain.proceed();
                     settingsManager.attach((Context) chain.getThisObject());
-                    if (systemShareHooks != null) {
-                        systemShareHooks.installDeferredCommentHooks();
-                    }
                     return result;
                 }));
     }
@@ -317,11 +309,11 @@ public final class BiliFixModule extends XposedModule implements HookApi {
 
     @Override
     public void addHook(String label, Method method, XposedInterface.Hooker hooker) {
-        XposedInterface.HookHandle handle = hook(method)
+        hook(method)
                 .setPriority(XposedInterface.PRIORITY_HIGHEST)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(hooker);
-        hookHandles.add(handle);
+        hookCount.incrementAndGet();
         info("hook installed: " + label + " -> " + method);
     }
 

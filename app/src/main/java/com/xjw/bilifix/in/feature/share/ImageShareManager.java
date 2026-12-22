@@ -66,9 +66,8 @@ final class ImageShareManager {
 
     private final Map<String, File> reusableSourceFiles =
             new LinkedHashMap<>(16, 0.75f, true);
-    private volatile Method imageCacheLookup;
-    private volatile Method fileProviderGetUri;
-    private volatile Object downloadClient;
+    // Used by the worker only.
+    private Object downloadClient;
 
     ImageShareManager(HookApi module, ClassLoader classLoader) {
         this.module = module;
@@ -76,48 +75,22 @@ final class ImageShareManager {
         executor.allowCoreThreadTimeOut(true);
     }
 
-    void install() {
-        module.installGroup("system-share file provider", this::resolveFileProvider);
+    void startImageShare(String source, View fallbackView, String text, String label) {
+        startImageShare(Collections.singletonList(source), fallbackView, text, label);
     }
 
     void startImageShare(
-            Context context,
-            String source,
-            View fallbackView,
-            String text,
-            String label) {
-        startImageShare(context,
-                source == null ? Collections.emptyList() : Collections.singletonList(source),
-                fallbackView, text, label);
-    }
-
-    void startImageShare(
-            Context context,
-            List<String> sources,
-            View fallbackView,
-            String text,
-            String label) {
+            List<String> sources, View fallbackView, String text, String label) {
         long queuedAt = SystemClock.elapsedRealtime();
-        Context safeContext = context == null ? currentApplication() : context;
-        if (safeContext == null) {
-            module.warn("system share rejected: no context label=" + label);
-            showToast("系统分享失败");
-            return;
-        }
-        Context appContext = safeContext.getApplicationContext();
-        if (appContext == null) {
-            appContext = safeContext;
-        }
+        Context context = HostApplication.get();
         List<String> normalizedSources = normalizeSources(sources);
         String primarySource = firstSource(normalizedSources);
         boolean preserveGif = GifInspector.isGifUrl(primarySource);
         // The snapshot is captured even for GIF sources: it is the only way to still share
         // something when the origin only serves a transcoded still image.
         Bitmap fallback = snapshotView(fallbackView);
-        Context finalContext = appContext;
-        Bitmap finalFallback = fallback;
         module.info("system share queued: label=" + label
-                + " source=" + describeSource(primarySource)
+                + " source=" + HookApi.urlForLog(primarySource)
                 + " candidates=" + normalizedSources.size()
                 + " preserveGif=" + preserveGif
                 + " fallback=" + (fallback != null)
@@ -129,7 +102,7 @@ final class ImageShareManager {
                 MaterializedImage materialized = null;
                 try {
                     materialized = materializeSources(
-                            finalContext, normalizedSources, label, preserveGif);
+                            context, normalizedSources, label, preserveGif);
                 } catch (Throwable throwable) {
                     // A failed download still leaves the snapshot to share.
                     module.error("system share source failed: label=" + label, throwable);
@@ -138,8 +111,8 @@ final class ImageShareManager {
                     shareFile = materialized.file;
                     preparationPath = materialized.path;
                 }
-                if (shareFile == null && finalFallback != null) {
-                    shareFile = saveBitmap(finalContext, finalFallback, label);
+                if (shareFile == null && fallback != null) {
+                    shareFile = saveBitmap(context, fallback, label);
                     preparationPath = "view-snapshot";
                 }
                 if (shareFile == null || shareFile.length() <= 0L) {
@@ -150,7 +123,7 @@ final class ImageShareManager {
                     module.warn("system share kept a static image for a GIF source: label="
                             + label + " path=" + preparationPath);
                 }
-                Uri contentUri = fileProviderUri(finalContext, shareFile);
+                Uri contentUri = fileProviderUri(context, shareFile);
                 String mime = detectMime(shareFile);
                 Intent send = new Intent(Intent.ACTION_SEND)
                         .setType(mime)
@@ -170,7 +143,7 @@ final class ImageShareManager {
                 long preparedAt = SystemClock.elapsedRealtime();
                 mainHandler.post(() -> {
                     try {
-                        finalContext.startActivity(chooser);
+                        context.startActivity(chooser);
                         module.info("system share chooser launched: label=" + label
                                 + " path=" + completedPath
                                 + " file=" + completedFile.getName()
@@ -191,9 +164,9 @@ final class ImageShareManager {
                 module.error("system share preparation failed: label=" + label, throwable);
                 showToast("图片尚未加载完成，请稍后再试");
             } finally {
-                if (finalFallback != null && !finalFallback.isRecycled()) {
+                if (fallback != null && !fallback.isRecycled()) {
                     try {
-                        finalFallback.recycle();
+                        fallback.recycle();
                     } catch (Throwable ignored) {
                         // Nothing else owns snapshots produced by snapshotView().
                     }
@@ -204,8 +177,8 @@ final class ImageShareManager {
             executor.execute(task);
         } catch (RejectedExecutionException rejected) {
             module.warn("system share rejected: queue full label=" + label);
-            if (finalFallback != null) {
-                finalFallback.recycle();
+            if (fallback != null) {
+                fallback.recycle();
             }
             showToast("系统分享请求过多，请稍后重试");
         }
@@ -234,12 +207,7 @@ final class ImageShareManager {
         }
 
         for (String source : sources) {
-            File direct = null;
-            if (source.startsWith("file://")) {
-                direct = new File(Uri.parse(source).getPath());
-            } else if (source.startsWith("/")) {
-                direct = new File(source);
-            }
+            File direct = directSourceFile(source);
             if (isReadableImageCandidate(direct)) {
                 File copied = copyIntoShareCache(context, direct, label);
                 rememberSourceFiles(sources, copied);
@@ -251,7 +219,7 @@ final class ImageShareManager {
             File cached = findCachedImage(source);
             if (isReadableImageCandidate(cached)) {
                 module.debug("system share image cache hit: label=" + label
-                        + " source=" + describeSource(source)
+                        + " source=" + HookApi.urlForLog(source)
                         + " bytes=" + cached.length());
                 File copied = copyIntoShareCache(context, cached, label);
                 rememberSourceFiles(sources, copied);
@@ -313,20 +281,20 @@ final class ImageShareManager {
                 downloaded = downloadIntoShareCache(context, source, label);
             } catch (Throwable throwable) {
                 module.warn("system share GIF download candidate failed: label=" + label
-                        + " source=" + describeSource(source)
+                        + " source=" + HookApi.urlForLog(source)
                         + " error=" + throwable.getClass().getSimpleName());
                 continue;
             }
             if (GifInspector.isGif(downloaded)) {
                 rememberSourceFiles(exactSource, downloaded);
                 module.info("system share GIF original retained: label=" + label
-                        + " source=" + describeSource(source)
+                        + " source=" + HookApi.urlForLog(source)
                         + " bytes=" + downloaded.length());
                 return new MaterializedImage(downloaded, "gif-network-origin");
             }
             if (isReadableImageCandidate(downloaded)) {
                 module.warn("system share GIF download rejected: label=" + label
-                        + " source=" + describeSource(source)
+                        + " source=" + HookApi.urlForLog(source)
                         + " mime=" + detectMime(downloaded)
                         + " bytes=" + downloaded.length());
             }
@@ -379,18 +347,18 @@ final class ImageShareManager {
     }
 
     private File findCachedImage(String source) {
-        for (boolean smallCache : new boolean[]{false, true}) {
-            try {
-                Method method = imageCacheLookup;
-                if (method != null) {
-                    Object value = module.invoke(method, null, source, smallCache);
-                    if (value instanceof File && isReadableImageCandidate((File) value)) {
-                        return (File) value;
-                    }
+        try {
+            Method lookup = module.declaredMethod(
+                    load("com.bilibili.lib.image2.BiliImageLoaderHelper"),
+                    "p", String.class, boolean.class);
+            for (boolean smallCache : new boolean[]{false, true}) {
+                File file = (File) module.invoke(lookup, null, source, smallCache);
+                if (isReadableImageCandidate(file)) {
+                    return file;
                 }
-            } catch (Throwable throwable) {
-                module.debug("image cache lookup failed: " + throwable);
             }
+        } catch (Throwable throwable) {
+            module.debug("image cache lookup failed: " + throwable);
         }
         return null;
     }
@@ -425,9 +393,6 @@ final class ImageShareManager {
     }
 
     private static List<String> normalizeSources(List<String> sources) {
-        if (sources == null || sources.isEmpty()) {
-            return Collections.emptyList();
-        }
         Set<String> normalized = new LinkedHashSet<>();
         for (String source : sources) {
             if (source == null) {
@@ -445,8 +410,7 @@ final class ImageShareManager {
                 normalized.add("https://" + value.substring("http://".length()));
             }
         }
-        return normalized.isEmpty()
-                ? Collections.emptyList() : new ArrayList<>(normalized);
+        return new ArrayList<>(normalized);
     }
 
     private static String firstSource(List<String> sources) {
@@ -470,39 +434,34 @@ final class ImageShareManager {
     private File downloadIntoShareCache(Context context, String source, String label)
             throws Throwable {
         long startedAt = SystemClock.elapsedRealtime();
-        Class<?> clientClass = module.load(classLoader, "okhttp3.y");
-        Class<?> requestBuilderClass = module.load(classLoader, "okhttp3.a0$a");
-        Object client = downloadClient(clientClass);
-        Object requestBuilder = requestBuilderClass.getConstructor().newInstance();
-        Method setUrl = findMethod(requestBuilderClass, "p", String.class);
-        Method buildRequest = findMethod(requestBuilderClass, "b");
-        module.invoke(setUrl, requestBuilder, source);
-        Object request = module.invoke(buildRequest, requestBuilder);
-        Method newCall = findCompatibleMethod(clientClass, "b", request.getClass());
-        Object call = module.invoke(newCall, client, request);
-        Method execute = findMethod(call.getClass(), "execute");
-        Object response = null;
+        Class<?> clientClass = load("okhttp3.y");
+        Class<?> requestClass = load("okhttp3.a0");
+        Class<?> builderClass = load("okhttp3.a0$a");
+        Class<?> responseClass = load("okhttp3.d0");
+        if (downloadClient == null) {
+            downloadClient = clientClass.getConstructor().newInstance();
+        }
+        Object builder = builderClass.getConstructor().newInstance();
+        module.invoke(module.declaredMethod(builderClass, "p", String.class), builder, source);
+        Object request = module.invoke(module.declaredMethod(builderClass, "b"), builder);
+        Object call = module.invoke(module.declaredMethod(clientClass, "b", requestClass),
+                downloadClient, request);
         File output = newShareFile(context, label, ".tmp");
         File completed = null;
-        try {
-            response = module.invoke(execute, call);
-            boolean successful = Boolean.TRUE.equals(
-                    module.invoke(findMethod(response.getClass(), "isSuccessful"), response));
-            if (!successful) {
+        try (Closeable response = (Closeable) module.invoke(
+                module.declaredMethod(load("okhttp3.e"), "execute"), call)) {
+            if (!(boolean) module.invoke(
+                    module.declaredMethod(responseClass, "isSuccessful"), response)) {
                 module.warn("system share image download failed: label=" + label
                         + " status=non-success");
                 return null;
             }
-            Object body = module.invoke(findMethod(response.getClass(), "k"), response);
-            if (body == null) {
-                return null;
-            }
-            InputStream input = (InputStream) module.invoke(findMethod(body.getClass(), "k"), body);
-            try (InputStream in = input;
-                 OutputStream out = new FileOutputStream(output)) {
-                copyLimited(in, out, MAX_SHARE_BYTES);
-            } finally {
-                closeQuietly(body);
+            // Closing the response closes its body and the stream.
+            Object body = module.invoke(module.declaredMethod(responseClass, "k"), response);
+            InputStream input = (InputStream) module.invoke(
+                    module.declaredMethod(load("okhttp3.e0"), "k"), body);
+            try (OutputStream out = new FileOutputStream(output)) {
+                copyLimited(input, out, MAX_SHARE_BYTES);
             }
             if (isReadableImageCandidate(output)) {
                 completed = moveToTypedShareFile(context, output, label);
@@ -516,25 +475,10 @@ final class ImageShareManager {
             deleteQuietly(output);
             return null;
         } finally {
-            closeQuietly(response);
             if (completed == null || !output.equals(completed)) {
                 deleteQuietly(output);
             }
         }
-    }
-
-    private Object downloadClient(Class<?> clientClass) throws Throwable {
-        Object client = downloadClient;
-        if (client == null) {
-            synchronized (this) {
-                client = downloadClient;
-                if (client == null) {
-                    client = clientClass.getConstructor().newInstance();
-                    downloadClient = client;
-                }
-            }
-        }
-        return client;
     }
 
     private File copyIntoShareCache(Context context, File source, String label)
@@ -692,34 +636,15 @@ final class ImageShareManager {
     }
 
     private Uri fileProviderUri(Context context, File file) throws Throwable {
-        Method method = fileProviderGetUri;
-        if (method == null) {
-            resolveFileProvider();
-            method = fileProviderGetUri;
-        }
-        return (Uri) module.invoke(method, null, context, FILE_PROVIDER_AUTHORITY, file);
-    }
-
-    private void resolveFileProvider() throws Throwable {
-        Class<?> providerClass = module.load(classLoader, "androidx.core.content.FileProvider");
-        Method method = providerClass.getMethod(
+        Method getUriForFile = module.declaredMethod(
+                load("androidx.core.content.FileProvider"),
                 "getUriForFile", Context.class, String.class, File.class);
-        method.setAccessible(true);
-        fileProviderGetUri = method;
-        module.info("system-share FileProvider resolved: authority="
-                + FILE_PROVIDER_AUTHORITY);
+        return (Uri) module.invoke(
+                getUriForFile, null, context, FILE_PROVIDER_AUTHORITY, file);
     }
 
-    void resolveImageCacheHelpers() {
-        try {
-            Class<?> helperClass = module.load(classLoader,
-                    "com.bilibili.lib.image2.BiliImageLoaderHelper");
-            imageCacheLookup = module.declaredMethod(
-                    helperClass, "p", String.class, boolean.class);
-            module.info("non-blocking image cache helper resolved");
-        } catch (Throwable throwable) {
-            module.error("non-blocking image cache helper unavailable", throwable);
-        }
+    private Class<?> load(String name) throws ClassNotFoundException {
+        return module.load(classLoader, name);
     }
 
     private String detectMime(File file) {
@@ -786,22 +711,6 @@ final class ImageShareManager {
                 && file.length() <= MAX_SHARE_BYTES;
     }
 
-    private void closeQuietly(Object value) {
-        if (value == null) {
-            return;
-        }
-        try {
-            if (value instanceof Closeable) {
-                ((Closeable) value).close();
-                return;
-            }
-            Method close = findMethod(value.getClass(), "close");
-            module.invoke(close, value);
-        } catch (Throwable ignored) {
-            // Best-effort close for host OkHttp response/body objects.
-        }
-    }
-
     private static void deleteQuietly(File file) {
         try {
             if (file != null && file.isFile()) {
@@ -812,66 +721,9 @@ final class ImageShareManager {
         }
     }
 
-    String describeSource(String source) {
-        if (source == null || source.isEmpty()) {
-            return "none";
-        }
-        try {
-            Uri uri = Uri.parse(source);
-            if (uri.getHost() != null) {
-                return uri.getScheme() + "://" + uri.getHost() + uri.getPath();
-            }
-        } catch (Throwable ignored) {
-            // Non-URI sources are described only by kind below.
-        }
-        return source.startsWith("/") || source.startsWith("file://")
-                ? "local-file" : "non-http";
-    }
-
     void showToast(String message) {
-        Context context = currentApplication();
-        if (context == null) {
-            return;
-        }
-        mainHandler.post(() -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show());
-    }
-
-    private static Method findMethod(Class<?> owner, String name, Class<?>... parameterTypes)
-            throws NoSuchMethodException {
-        Class<?> current = owner;
-        while (current != null) {
-            try {
-                Method method = current.getDeclaredMethod(name, parameterTypes);
-                method.setAccessible(true);
-                return method;
-            } catch (NoSuchMethodException ignored) {
-                current = current.getSuperclass();
-            }
-        }
-        throw new NoSuchMethodException(owner.getName() + "." + name);
-    }
-
-    private static Method findCompatibleMethod(
-            Class<?> owner, String name, Class<?> argumentType) throws NoSuchMethodException {
-        Class<?> current = owner;
-        while (current != null) {
-            for (Method method : current.getDeclaredMethods()) {
-                Class<?>[] parameters = method.getParameterTypes();
-                if (name.equals(method.getName()) && parameters.length == 1
-                        && parameters[0].isAssignableFrom(argumentType)) {
-                    method.setAccessible(true);
-                    return method;
-                }
-            }
-            current = current.getSuperclass();
-        }
-        throw new NoSuchMethodException(owner.getName() + "." + name
-                + "(" + argumentType.getName() + ")");
-    }
-
-
-    private Context currentApplication() {
-        return HostApplication.get();
+        mainHandler.post(() -> Toast.makeText(
+                HostApplication.get(), message, Toast.LENGTH_SHORT).show());
     }
 
     private static final class MaterializedImage {
@@ -883,5 +735,4 @@ final class ImageShareManager {
             this.path = path;
         }
     }
-
 }

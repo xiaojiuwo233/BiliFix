@@ -2,7 +2,6 @@ package com.xjw.bilifix.in.core;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.util.Base64;
 import java.util.HashMap;
@@ -112,14 +111,12 @@ public final class MossTransportHooks {
                     Object url = module.invoke(getUrl, module.invoke(getRequest, original));
                     String rpc = URI.create(String.valueOf(url)).getRawPath().substring(1);
                     if (isWanted(rpc)) {
-                        args[0] = Proxy.newProxyInstance(loader, new Class<?>[]{chainType},
-                                (proxy, method, callArgs) -> {
-                                    if (method.equals(passOn)) {
-                                        callArgs[0] = rewriteRequest(access, rpc, callArgs[0]);
-                                    }
-                                    return module.invoke(method, original,
-                                            callArgs == null ? new Object[0] : callArgs);
-                                });
+                        args[0] = HookApi.implement(chainType, (proxy, method, callArgs) -> {
+                            if (method.equals(passOn)) {
+                                callArgs[0] = rewriteRequest(access, rpc, callArgs[0]);
+                            }
+                            return module.invoke(method, original, callArgs);
+                        });
                     }
                 }
             } catch (Throwable error) {

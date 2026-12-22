@@ -7,7 +7,6 @@ import com.xjw.bilifix.in.core.Setting;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -36,7 +35,6 @@ final class FollowingLiveEntriesHooks {
     private static final long MORE_LIST_TIMEOUT_MS = 2_000L;
 
     private final HookApi module;
-    private final ClassLoader loader;
     private final MossHookHub hub;
     private final Class<?> handlerClass;
     private final Method onNext;
@@ -80,7 +78,6 @@ final class FollowingLiveEntriesHooks {
     FollowingLiveEntriesHooks(HookApi module, ClassLoader loader, MossHookHub hub)
             throws Throwable {
         this.module = module;
-        this.loader = loader;
         this.hub = hub;
         handlerClass = module.load(loader, "com.bilibili.lib.moss.api.MossResponseHandler");
         onNext = module.publicMethod(handlerClass, "onNext", Object.class);
@@ -155,8 +152,7 @@ final class FollowingLiveEntriesHooks {
                 if (actual.length != 4 || !handlerClass.isInstance(actual[2])) {
                     return next.proceed(args);
                 }
-                actual[2] = Proxy.newProxyInstance(loader, new Class<?>[]{handlerClass},
-                        new PageHandler(actual[2]));
+                actual[2] = HookApi.implement(handlerClass, new PageHandler(actual[2]));
                 return next.proceed(actual);
             }
         });
@@ -183,7 +179,7 @@ final class FollowingLiveEntriesHooks {
                     MORE_LIST_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             Object moss = newDynamicMoss.newInstance(null, 443, options);
             module.invoke(requestMoreList, moss, module.invoke(moreListRequest, null),
-                    Proxy.newProxyInstance(loader, new Class<?>[]{handlerClass}, handler));
+                    HookApi.implement(handlerClass, handler));
         } catch (Throwable failure) {
             logFailure(failure);
             handler.release();
@@ -277,8 +273,7 @@ final class FollowingLiveEntriesHooks {
     }
 
     private void logFailure(Throwable failure) {
-        int sequence = failureCount.incrementAndGet();
-        if (sequence <= 3 || sequence % 100 == 0) {
+        if (HookApi.shouldSample(failureCount.incrementAndGet(), 3, 100)) {
             module.error("Following live-entry repair skipped; original reply kept", failure);
         }
     }
@@ -295,8 +290,8 @@ final class FollowingLiveEntriesHooks {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
-            if ("onNext".equals(name) && args != null && args.length == 1
-                    && module.isOn(Setting.DYNAMIC_ARTICLE_FIX) && lacksLiveEntries(args[0])) {
+            if ("onNext".equals(name) && module.isOn(Setting.DYNAMIC_ARTICLE_FIX)
+                    && lacksLiveEntries(args[0])) {
                 held = args[0];
                 return null;
             }
@@ -306,7 +301,7 @@ final class FollowingLiveEntriesHooks {
                 requestMoreList(new MoreListHandler(host, page));
                 return null;
             }
-            return module.invoke(method, host, args == null ? new Object[0] : args);
+            return module.invoke(method, host, args);
         }
     }
 
@@ -334,12 +329,6 @@ final class FollowingLiveEntriesHooks {
                     return null;
                 case "onNextForAck":
                     return 0L;
-                case "hashCode":
-                    return System.identityHashCode(proxy);
-                case "equals":
-                    return proxy == args[0];
-                case "toString":
-                    return "BiliFixFollowingLiveListHandler";
                 default:
                     return null;
             }

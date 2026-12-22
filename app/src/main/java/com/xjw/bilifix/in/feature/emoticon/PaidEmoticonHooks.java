@@ -109,7 +109,8 @@ public final class PaidEmoticonHooks {
             if (source == null || !module.isOn(Setting.PAID_EMOTICON_FIX)) {
                 return original;
             }
-            String rewritten = rewriteUserAgent(original);
+            String rewritten = RestHookHub.userAgentAs(
+                    original, MOBI_APP, VERSION_NAME, BUILD, CHANNEL);
             if (!original.equals(rewritten) && module.isVerboseLoggingEnabled()) {
                 module.debug("paid emoticon REST user agent rewritten: source=" + source);
             }
@@ -138,15 +139,6 @@ public final class PaidEmoticonHooks {
             path = path.substring(1);
         }
         return path;
-    }
-
-    private static String rewriteUserAgent(String original) {
-        return original
-                .replace("BiliDroid/3.20.4", "BiliDroid/" + VERSION_NAME)
-                .replace("mobi_app/android_i", "mobi_app/" + MOBI_APP)
-                .replace("build/8230800", "build/" + BUILD)
-                .replace("innerVer/8230800", "innerVer/" + BUILD)
-                .replace("channel/biliintl", "channel/" + CHANNEL);
     }
 
     private static String identity() {

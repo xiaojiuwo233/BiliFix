@@ -4,7 +4,6 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 
 /**
  * A host Moss method whose request and response travel as raw protobuf bytes inside
@@ -13,7 +12,6 @@ import java.lang.reflect.Proxy;
  */
 public final class MossRawRpc {
     private final HookApi module;
-    private final String fullMethodName;
     private final Object descriptor;
     private final Method parseEmpty;
     private final Method emptyToByteArray;
@@ -21,7 +19,6 @@ public final class MossRawRpc {
     public MossRawRpc(HookApi module, ClassLoader classLoader, String fullMethodName)
             throws Throwable {
         this.module = module;
-        this.fullMethodName = fullMethodName;
 
         Class<?> descriptorClass = module.load(classLoader, "io.grpc.MethodDescriptor");
         Class<?> descriptorBuilderClass = module.load(
@@ -35,8 +32,11 @@ public final class MossRawRpc {
         parseEmpty = module.publicMethod(emptyClass, "parseFrom", byte[].class);
         emptyToByteArray = module.publicMethod(emptyClass, "toByteArray");
 
-        Object requestMarshaller = createMarshaller(marshallerClass, emptyClass, true);
-        Object responseMarshaller = createMarshaller(marshallerClass, emptyClass, false);
+        // The interface has two methods: "a" writes a message and "c" reads one.
+        Object marshaller = HookApi.implement(marshallerClass, (proxy, method, args) ->
+                "a".equals(method.getName())
+                        ? new ByteArrayInputStream(bytes(args[0]))
+                        : message(readAll((InputStream) args[0])));
 
         Method newBuilder = module.publicMethod(descriptorClass, "i");
         Method setType = module.publicMethod(
@@ -57,8 +57,8 @@ public final class MossRawRpc {
         module.invoke(setType, builder, unary);
         module.invoke(setName, builder, fullMethodName);
         module.invoke(setSampled, builder, true);
-        module.invoke(setRequestMarshaller, builder, requestMarshaller);
-        module.invoke(setResponseMarshaller, builder, responseMarshaller);
+        module.invoke(setRequestMarshaller, builder, marshaller);
+        module.invoke(setResponseMarshaller, builder, marshaller);
         descriptor = module.invoke(build, builder);
     }
 
@@ -74,38 +74,6 @@ public final class MossRawRpc {
     /** Returns the raw bytes of a response delivered through this method. */
     public byte[] bytes(Object message) throws Throwable {
         return message == null ? new byte[0] : (byte[]) module.invoke(emptyToByteArray, message);
-    }
-
-    private Object createMarshaller(Class<?> marshallerClass, Class<?> emptyClass,
-            boolean request) {
-        return Proxy.newProxyInstance(
-                marshallerClass.getClassLoader(),
-                new Class<?>[]{marshallerClass},
-                (proxy, method, args) -> {
-                    String methodName = method.getName();
-                    if ("a".equals(methodName) && args != null && args.length == 1) {
-                        return new ByteArrayInputStream(
-                                (byte[]) module.invoke(emptyToByteArray, args[0]));
-                    }
-                    if ("c".equals(methodName) && args != null && args.length == 1) {
-                        byte[] bytes = readAll((InputStream) args[0]);
-                        return module.invoke(parseEmpty, null, bytes);
-                    }
-                    if ("toString".equals(methodName)) {
-                        return "BiliFix " + fullMethodName
-                                + (request ? " request" : " response") + " marshaller";
-                    }
-                    if ("hashCode".equals(methodName)) {
-                        return System.identityHashCode(proxy);
-                    }
-                    if ("equals".equals(methodName)) {
-                        return args != null && args.length == 1 && proxy == args[0];
-                    }
-                    if (method.getReturnType() == emptyClass) {
-                        return module.invoke(parseEmpty, null, new byte[0]);
-                    }
-                    return null;
-                });
     }
 
     private static byte[] readAll(InputStream input) throws Exception {

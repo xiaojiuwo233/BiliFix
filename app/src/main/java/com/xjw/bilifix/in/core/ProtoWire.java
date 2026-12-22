@@ -11,22 +11,44 @@ public final class ProtoWire {
     private ProtoWire() {
     }
 
-    /** Returns the first varint {@code field} of {@code message}, or {@code defaultValue}. */
-    public static int readVarintField(byte[] message, int expectedField, int defaultValue) {
+    /** The nested message, string or bytes at a path of field numbers, or null. */
+    public static byte[] bytesAt(byte[] message, int... path) {
+        byte[] current = message;
+        for (int field : path) {
+            byte[] found = null;
+            Reader reader = new Reader(current);
+            while (reader.hasRemaining()) {
+                int tag = reader.readTag();
+                if (tag == (field << 3 | LENGTH_DELIMITED)) {
+                    found = reader.readBytes();
+                } else {
+                    reader.skipField(tag & 7);
+                }
+            }
+            current = found;
+        }
+        return current;
+    }
+
+    /** The string at a path of field numbers; empty when absent, as in proto3. */
+    public static String stringAt(byte[] message, int... path) {
+        byte[] value = bytesAt(message, path);
+        return value == null ? "" : new String(value, StandardCharsets.UTF_8);
+    }
+
+    /** A varint field; 0 when absent, as in proto3. */
+    public static long varint(byte[] message, int field) {
+        long value = 0;
         Reader reader = new Reader(message);
         while (reader.hasRemaining()) {
             int tag = reader.readTag();
-            if (tag == 0) {
-                break;
+            if (tag == (field << 3 | VARINT)) {
+                value = reader.readVarint();
+            } else {
+                reader.skipField(tag & 7);
             }
-            int field = tag >>> 3;
-            int wireType = tag & 7;
-            if (field == expectedField && wireType == VARINT) {
-                return Reader.checkedInt(reader.readVarint());
-            }
-            reader.skipField(wireType);
         }
-        return defaultValue;
+        return value;
     }
 
     /** Writes a varint field; zero is omitted, as proto3 does. */

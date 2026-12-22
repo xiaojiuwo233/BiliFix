@@ -1,63 +1,53 @@
 package com.xjw.bilifix.in.feature.commenttranslation;
 
+import android.os.SystemClock;
+
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.MossRawRpc;
+import com.xjw.bilifix.in.core.ProtoWire;
 
-import java.lang.reflect.Field;
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
 
 /** Calls TranslateReply through the host Moss service and its authenticated middlewares. */
 final class MossTranslationClient {
-    private static final String FULL_METHOD_NAME =
-            "bilibili.main.community.reply.v1.Reply/TranslateReply";
-
     private final HookApi module;
-    private final Object mossService;
     private final MossRawRpc rpc;
+    private final Object service;
     private final Method blockingUnaryCall;
 
     MossTranslationClient(HookApi module, ClassLoader classLoader) throws Throwable {
         this.module = module;
-
-        Class<?> replyMossClass = module.load(
+        rpc = new MossRawRpc(module, classLoader,
+                "bilibili.main.community.reply.v1.Reply/TranslateReply");
+        Class<?> replyMoss = module.load(
                 classLoader, "com.bapis.bilibili.main.community.reply.v1.ReplyMoss");
-        Object replyMoss = replyMossClass.getConstructor().newInstance();
-        Field serviceField = module.declaredField(replyMossClass, "service");
-        mossService = serviceField.get(replyMoss);
-
-        rpc = new MossRawRpc(module, classLoader, FULL_METHOD_NAME);
-        Class<?> descriptorClass = module.load(classLoader, "io.grpc.MethodDescriptor");
-        Class<?> generatedMessageClass = module.load(
-                classLoader, "com.google.protobuf.GeneratedMessageLite");
-        Class<?> httpRuleClass = module.load(
-                classLoader, "com.bilibili.lib.moss.api.MossHttpRule");
-        blockingUnaryCall = module.publicMethod(
-                mossService.getClass(), "blockingUnaryCall", descriptorClass,
-                generatedMessageClass, httpRuleClass);
-        module.info("comment translation Moss client ready: method=" + FULL_METHOD_NAME
-                + " service=" + mossService.getClass().getName());
+        service = module.declaredField(replyMoss, "service")
+                .get(replyMoss.getConstructor().newInstance());
+        blockingUnaryCall = module.publicMethod(service.getClass(), "blockingUnaryCall",
+                module.load(classLoader, "io.grpc.MethodDescriptor"),
+                module.load(classLoader, "com.google.protobuf.GeneratedMessageLite"),
+                module.load(classLoader, "com.bilibili.lib.moss.api.MossHttpRule"));
     }
 
-    TranslateReplyCodec.TranslationPayload translate(long type, long oid, long rpid)
-            throws Throwable {
-        long startedAt = android.os.SystemClock.elapsedRealtime();
-        byte[] requestBytes = TranslateReplyCodec.encodeRequest(type, oid, rpid);
-        Object request = rpc.message(requestBytes);
-        module.info("comment translation request started: type=" + type
-                + " oid=" + oid + " rpid=" + rpid
-                + " requestBytes=" + requestBytes.length);
-        Object response = module.invoke(
-                blockingUnaryCall, mossService, rpc.descriptor(), request, null);
-        TranslateReplyCodec.TranslationPayload payload =
-                TranslateReplyCodec.decodeResponse(rpc.bytes(response), rpid);
-        module.info("comment translation response received: type=" + type
-                + " oid=" + oid + " rpid=" + rpid
-                + " elapsedMs="
-                + (android.os.SystemClock.elapsedRealtime() - startedAt)
-                + " responseBytes=" + payload.responseBytes
-                + " responseRpids=" + payload.responseRpids
-                + " translatedChars="
-                + (payload.message == null ? 0 : payload.message.length()));
-        return payload;
+    /** Returns the translated comment, or an empty string when the server sent none. */
+    String translate(long type, long oid, long rpid) throws Throwable {
+        long startedAt = SystemClock.elapsedRealtime();
+        // TranslateReplyReq{type=1, oid=2, rpids=3 (packed)}
+        ByteArrayOutputStream rpids = new ByteArrayOutputStream(10);
+        ProtoWire.writeVarint(rpids, rpid);
+        ByteArrayOutputStream request = new ByteArrayOutputStream(32);
+        ProtoWire.writeVarintField(request, 1, type);
+        ProtoWire.writeVarintField(request, 2, oid);
+        ProtoWire.writeBytesField(request, 3, rpids.toByteArray());
+
+        byte[] response = rpc.bytes(module.invoke(blockingUnaryCall, service,
+                rpc.descriptor(), rpc.message(request.toByteArray()), null));
+        // TranslateReplyResp{map<rpid, ReplyInfo>=1}, ReplyInfo{translated_content=17},
+        // Content{message=1}; the map holds the one comment asked for.
+        String text = ProtoWire.stringAt(response, 1, 2, 17, 1).trim();
+        module.info("comment translation answered: rpid=" + rpid + " chars=" + text.length()
+                + " ms=" + (SystemClock.elapsedRealtime() - startedAt));
+        return text;
     }
 }

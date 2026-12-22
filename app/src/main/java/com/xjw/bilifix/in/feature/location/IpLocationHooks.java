@@ -160,12 +160,8 @@ public final class IpLocationHooks {
         });
         restHub.addUserAgentRewriter(original -> {
             Identity identity = restIdentity.get();
-            return identity == null ? original : original
-                    .replace("BiliDroid/3.20.4", "BiliDroid/" + identity.versionName)
-                    .replace("mobi_app/android_i", "mobi_app/" + identity.mobiApp)
-                    .replace("build/8230800", "build/" + identity.build)
-                    .replace("innerVer/8230800", "innerVer/" + identity.build)
-                    .replace("channel/biliintl", "channel/" + CHANNEL);
+            return identity == null ? original : RestHookHub.userAgentAs(original,
+                    identity.mobiApp, identity.versionName, identity.build, CHANNEL);
         });
     }
 

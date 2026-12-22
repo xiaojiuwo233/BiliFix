@@ -1,16 +1,16 @@
 package com.xjw.bilifix.in.feature.commenttranslation;
 
-import android.app.Activity;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.xjw.bilifix.in.R;
 import com.xjw.bilifix.in.core.HookApi;
+import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.ProtoWire;
 import com.xjw.bilifix.in.core.Setting;
 
@@ -26,875 +26,359 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+
+import io.github.libxposed.api.XposedInterface;
 
 /** Restores the domestic client's TranslateReply action in comment long-press menus. */
 public final class CommentTranslationHooks {
+    private static final String COMMENT = "com.bilibili.app.comment3.";
+    private static final String REPLY = "com.bapis.bilibili.main.community.reply.v1.";
     private static final String TITLE_TRANSLATE = "翻译（BiliFix）";
     private static final String TITLE_TRANSLATING = "翻译中（BiliFix）";
     private static final String TITLE_SHOW_ORIGIN = "显示原文（BiliFix）";
+    // Values of ReplyControl.translation_switch.
+    private static final int SWITCH_ABSENT = 0;
     private static final int SWITCH_UNSUPPORTED = 1;
-    private static final int SWITCH_SHOW_TRANSLATION = 2;
-    private static final int SWITCH_SHOW_ORIGIN = 3;
-    private static final int MAX_TRANSLATION_THREADS = 2;
-    private static final int MAX_QUEUED_TRANSLATIONS = 16;
-    private static final int MAX_BOUND_VIEW_ENTRIES = 256;
     private static final int TAG_DISPLAY_STATE = R.id.bilifix_comment_translation_state;
 
     private final HookApi module;
     private final ClassLoader classLoader;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ThreadLocal<LongPressContext> pendingLongPress = new ThreadLocal<>();
+    // The comment whose menu the host is building.
+    private final ThreadLocal<MenuContext> pendingMenu = new ThreadLocal<>();
     // Main thread only. Host menu items are equal by value, so ours is matched by identity.
-    private LongPressContext menuContext;
-    private final Map<Long, WeakReference<TextView>> boundViews =
-            HookApi.boundedMap(MAX_BOUND_VIEW_ENTRIES);
+    private MenuContext shownMenu;
+    private final Map<Long, WeakReference<TextView>> boundViews = HookApi.boundedMap(256);
     private final Map<Long, Integer> serverSwitches = HookApi.boundedMap(2048);
-    private final Map<Long, TranslationState> states = HookApi.boundedMap(512);
-    private final AtomicInteger fallbackEligibilityLogs = new AtomicInteger();
-    private final Object translationClientLock = new Object();
-    // Bounded so that rapidly tapping "translate" across a comment list cannot spawn an
-    // unbounded number of blocking gRPC threads.
-    private final ThreadPoolExecutor translationExecutor = new ThreadPoolExecutor(
-            MAX_TRANSLATION_THREADS, MAX_TRANSLATION_THREADS,
-            30L, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(MAX_QUEUED_TRANSLATIONS),
-            runnable -> {
+    private final Map<Long, Translation> translations = HookApi.boundedMap(512);
+    private MossTranslationClient client;
+    // Bounded: tapping "translate" down a comment list must not pile up blocking calls.
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(
+            2, 2, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(16), runnable -> {
                 Thread thread = new Thread(runnable, "BiliFix-CommentTranslation");
                 thread.setDaemon(true);
                 return thread;
             });
 
-    private volatile Constructor<?> menuItemConstructor;
-    private volatile Class<?> menuActionClass;
-    private volatile Method commentGetId;
-    private volatile Method commentGetOid;
-    private volatile Method commentGetType;
-    private volatile Method commentGetContent;
-    private volatile Method richTextGetRaw;
-    private volatile Method legacySetText;
-    private volatile Method nextSetText;
-    private volatile Field menuHolderItemView;
-    private volatile MossTranslationClient translationClient;
-    private volatile boolean modelResolved;
+    private final Class<?> commentClass;
+    private final Class<?> environmentClass;
+    private final Class<?> commentHostClass;
+    private final Method commentId;
+    private final Method commentOid;
+    private final Method commentType;
+    private final Method commentContent;
+    private final Method contentText;
+    private final Class<?> menuItemClass;
+    private final Class<?> menuActionClass;
+    private final Constructor<?> newMenuItem;
+    private final Class<?> legacyTextView;
+    private final Method setLegacyText;
+    private final Method setNextText;
+    // The rendered comment. Reading it after a bind spares a hook on the setters, which would
+    // push the large bind methods into the interpreter.
+    private final Field legacyText;
+    private final Field nextText;
 
-    public CommentTranslationHooks(HookApi module, ClassLoader classLoader) {
+    public CommentTranslationHooks(HookApi module, ClassLoader classLoader)
+            throws ReflectiveOperationException {
         this.module = module;
         this.classLoader = classLoader;
-        translationExecutor.allowCoreThreadTimeOut(true);
+        executor.allowCoreThreadTimeOut(true);
+        commentClass = load(COMMENT + "data.model.CommentItem");
+        environmentClass = load(COMMENT + "ui.view.s");
+        commentHostClass = load(COMMENT + "ui.i");
+        commentId = module.declaredMethod(commentClass, "getId");
+        commentOid = module.declaredMethod(commentClass, "t");
+        commentType = module.declaredMethod(commentClass, "B");
+        commentContent = module.declaredMethod(commentClass, "l");
+        contentText = module.declaredMethod(commentContent.getReturnType(), "d");
+        menuItemClass = load(COMMENT + "data.model.CommentItem$MenuItem");
+        menuActionClass = load(COMMENT + "data.model.CommentItem$MenuItem$Action");
+        newMenuItem = menuItemClass.getConstructor(menuActionClass, String.class, String.class);
+        legacyTextView = load(COMMENT + "ui.widget.ExpandableTextView");
+        setLegacyText = module.declaredMethod(
+                legacyTextView, "n3", CharSequence.class, boolean.class);
+        legacyText = module.declaredField(legacyTextView, "m");
+        Class<?> nextTextView = load(COMMENT + "ui.nextwidget.NextExpandableTextView");
+        setNextText = module.declaredMethod(
+                nextTextView, "o3", CharSequence.class, boolean.class);
+        nextText = module.declaredField(nextTextView, "m");
     }
 
     public void install() {
-        module.installGroup("comment translation model", this::resolveModel);
-        if (!modelResolved) {
-            module.warn("comment translation disabled: required model methods unavailable");
-            return;
-        }
+        String legacy = COMMENT + "ui.holder.handle.CommentContentRichTextHandler";
+        String next = COMMENT + "ui.nextholder.handle.CommentNextContentRichTextHandler";
         module.installGroup("comment translation server switch", this::installServerSwitchHooks);
-        module.installGroup("comment translation long-press context", this::installLongPressHooks);
+        module.installGroup("comment translation menu source",
+                () -> installMenuSourceHooks(load(legacy), load(next)));
         module.installGroup("comment translation menu", this::installMenuHooks);
-        module.installGroup("comment translation view binding", this::installBindingHooks);
-        module.info("comment translation Moss client deferred until first request");
-    }
-
-    private void resolveModel() throws Throwable {
-        Class<?> commentClass = module.load(
-                classLoader, "com.bilibili.app.comment3.data.model.CommentItem");
-        Class<?> menuItemClass = module.load(
-                classLoader, "com.bilibili.app.comment3.data.model.CommentItem$MenuItem");
-        Class<?> actionClass = module.load(
-                classLoader,
-                "com.bilibili.app.comment3.data.model.CommentItem$MenuItem$Action");
-
-        commentGetId = resolveNoArgMethod(commentClass, Number.class, "getId", "J");
-        commentGetOid = resolveNoArgMethod(commentClass, long.class, "getOid", "t");
-        commentGetType = resolveNoArgMethod(commentClass, long.class, "getType", "B");
-        commentGetContent = resolveNoArgMethod(
-                commentClass, Object.class, "getContent", "l");
-        Class<?> richTextClass = commentGetContent.getReturnType();
-        richTextGetRaw = resolveNoArgMethod(
-                richTextClass, String.class, "getRaw", "d");
-        menuItemConstructor = menuItemClass.getConstructor(
-                actionClass, String.class, String.class);
-        menuActionClass = actionClass;
-
-        Class<?> legacyTextClass = module.load(
-                classLoader, "com.bilibili.app.comment3.ui.widget.ExpandableTextView");
-        Class<?> nextTextClass = module.load(
-                classLoader, "com.bilibili.app.comment3.ui.nextwidget.NextExpandableTextView");
-        legacySetText = module.declaredMethod(
-                legacyTextClass, "n3", CharSequence.class, boolean.class);
-        nextSetText = module.declaredMethod(
-                nextTextClass, "o3", CharSequence.class, boolean.class);
-        modelResolved = true;
-        module.info("comment translation model resolved");
-    }
-
-    private Method resolveNoArgMethod(
-            Class<?> owner, Class<?> expectedReturn, String... names)
-            throws NoSuchMethodException {
-        for (String name : names) {
-            try {
-                Method method = owner.getDeclaredMethod(name);
-                Class<?> actualReturn = wrapPrimitive(method.getReturnType());
-                Class<?> expected = wrapPrimitive(expectedReturn);
-                if (!expected.isAssignableFrom(actualReturn)) {
-                    continue;
-                }
-                method.setAccessible(true);
-                module.debug("comment translation method resolved: " + method);
-                return method;
-            } catch (NoSuchMethodException ignored) {
-                // Try the next verified JVM name.
-            }
-        }
-        throw new NoSuchMethodException(owner.getName() + "." + String.join("/", names)
-                + "() returning " + expectedReturn.getName());
-    }
-
-    private static Class<?> wrapPrimitive(Class<?> type) {
-        if (type == long.class) {
-            return Long.class;
-        }
-        if (type == int.class) {
-            return Integer.class;
-        }
-        if (type == boolean.class) {
-            return Boolean.class;
-        }
-        return type;
+        module.installGroup("comment translation view binding", () -> {
+            installBindingHook(load(legacy), load("xi.m"));
+            installBindingHook(load(next), load("xi.c0"));
+        });
     }
 
     private void installServerSwitchHooks() throws Throwable {
-        Class<?> mapperClass = module.load(
-                classLoader, "com.bilibili.app.comment3.data.source.v1.b");
-        Class<?> replyInfoClass = module.load(
-                classLoader, "com.bapis.bilibili.main.community.reply.v1.ReplyInfo");
-        Class<?> commentClass = module.load(
-                classLoader, "com.bilibili.app.comment3.data.model.CommentItem");
-        Method getReplyControl = module.publicMethod(replyInfoClass, "getReplyControl");
-        Method getReplyId = module.publicMethod(replyInfoClass, "getId");
-        Method toByteArray = module.publicMethod(
-                module.load(classLoader,
-                        "com.bapis.bilibili.main.community.reply.v1.ReplyControl"),
-                "toByteArray");
-
-        int installed = 0;
-        for (Method method : mapperClass.getDeclaredMethods()) {
-            Class<?>[] parameters = method.getParameterTypes();
-            if (parameters.length == 0
-                    || parameters[0] != replyInfoClass
-                    || method.getReturnType() != commentClass) {
-                continue;
+        Class<?> mapper = load(COMMENT + "data.source.v1.b");
+        Class<?> reply = load(REPLY + "ReplyInfo");
+        Class<?> subject = load(REPLY + "SubjectControl");
+        Class<?> options = load(COMMENT + "utils.q");
+        Method replyId = module.declaredMethod(reply, "getId");
+        Method replyControl = module.declaredMethod(reply, "getReplyControl");
+        Method toByteArray = module.publicMethod(load(REPLY + "ReplyControl"), "toByteArray");
+        XposedInterface.Hooker hooker = chain -> {
+            Object result = chain.proceed();
+            if (module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
+                byte[] control = (byte[]) module.invoke(
+                        toByteArray, module.invoke(replyControl, chain.getArg(0)));
+                serverSwitches.put((Long) module.invoke(replyId, chain.getArg(0)),
+                        (int) ProtoWire.varint(control, 37));
             }
-            method.setAccessible(true);
-            module.addHook("comment translation switch mapper " + method.getName(),
-                    method, chain -> {
-                        Object result = chain.proceed();
-                        if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
-                            return result;
-                        }
-                        try {
-                            Object replyInfo = chain.getArg(0);
-                            long rpid = ((Number) module.invoke(
-                                    getReplyId, replyInfo)).longValue();
-                            Object replyControl = module.invoke(
-                                    getReplyControl, replyInfo);
-                            byte[] bytes = (byte[]) module.invoke(
-                                    toByteArray, replyControl);
-                            int value = ProtoWire.readVarintField(bytes, 37, 0);
-                            synchronized (serverSwitches) {
-                                serverSwitches.put(rpid, value);
-                            }
-                            if (value == SWITCH_SHOW_TRANSLATION
-                                    || value == SWITCH_SHOW_ORIGIN) {
-                                module.debug("comment translation server switch captured: rpid="
-                                        + rpid + " value=" + value
-                                        + " mapper=" + method.getName());
-                            }
-                        } catch (Throwable throwable) {
-                            module.error("comment translation switch capture failed: mapper="
-                                    + method.getName(), throwable);
-                        }
-                        return result;
-                    });
-            installed++;
-        }
-        module.info("comment translation server switch hooks ready: count=" + installed);
+            return result;
+        };
+        // The host's other overloads only fill in defaults and end up in these three.
+        module.addHook("comment translation switch R", module.declaredMethod(
+                mapper, "R", reply, String.class, options), hooker);
+        module.addHook("comment translation switch U", module.declaredMethod(
+                mapper, "U", reply, subject, boolean.class, String.class, options), hooker);
+        module.addHook("comment translation switch Y", module.declaredMethod(
+                mapper, "Y", reply, subject, options), hooker);
     }
 
-    private void installLongPressHooks() throws Throwable {
-        installMenuSourceHook();
-        installLongPressHook(
-                "com.bilibili.app.comment3.ui.holder.handle.CommentContentRichTextHandler");
-        installLongPressHook(
-                "com.bilibili.app.comment3.ui.nextholder.handle."
-                        + "CommentNextContentRichTextHandler");
-    }
-
-    private void installMenuSourceHook() throws Throwable {
-        Class<?> helperClass = module.load(
-                classLoader, "com.bilibili.app.comment3.ui.holder.CommentHolderHelper");
-        Class<?> commentClass = module.load(
-                classLoader, "com.bilibili.app.comment3.data.model.CommentItem");
-        Method showMenu = null;
-        for (Method method : helperClass.getDeclaredMethods()) {
-            Class<?>[] parameters = method.getParameterTypes();
-            if ("f".equals(method.getName())
-                    && parameters.length == 8
-                    && Context.class.isAssignableFrom(parameters[0])
-                    && parameters[2] == commentClass) {
-                showMenu = method;
-                break;
-            }
-        }
-        if (showMenu == null) {
-            throw new NoSuchMethodException("CommentHolderHelper.f(..., CommentItem, ...)");
-        }
-        showMenu.setAccessible(true);
-        Method target = showMenu;
-        module.addHook("comment translation common menu source", target, chain -> {
-            Context menuContext = (Context) chain.getArg(0);
-            if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
+    private void installMenuSourceHooks(Class<?>... textHandlers) throws Throwable {
+        // Every comment menu passes here; the row is found by the comment it shows.
+        Method showMenu = module.declaredMethod(load(COMMENT + "ui.holder.CommentHolderHelper"),
+                "f", Context.class, environmentClass, commentClass, commentHostClass,
+                Integer.class, boolean.class, boolean.class, String.class);
+        module.addHook("comment translation menu source", showMenu, chain -> {
+            Object comment = chain.getArg(2);
+            if (!module.isOn(Setting.AI_COMMENT_TRANSLATION) || comment == null) {
                 return chain.proceed();
             }
-            Object commentItem = chain.getArg(2);
-            LongPressContext context = matchingPendingContext(commentItem);
-            TextView boundView = context == null
-                    ? findBoundView(commentItem) : context.view.get();
-            if (context == null) {
-                context = createLongPressContext(commentItem, boundView, menuContext);
-            }
-            if (context == null || !isEligible(context)) {
-                return chain.proceed();
-            }
-            module.debug("comment translation common menu captured: rpid="
-                    + context.rpid + " type=" + context.type
-                    + " oid=" + context.oid
-                    + " switch=" + context.serverSwitch
-                    + " viewBound=" + (boundView != null));
-            return withPendingContext(context, chain::proceed);
+            long rpid = longOf(commentId, comment);
+            MenuContext pending = pendingMenu.get();
+            return proceedWithMenu(chain, pending != null && pending.rpid == rpid
+                    ? pending : menuContext(comment, boundView(rpid)));
         });
-        module.info("comment translation common menu source ready: method=" + showMenu);
+        // A long press on the text brings its view along, even one bound while the switch was off.
+        for (Class<?> handler : textHandlers) {
+            Method longPress = module.declaredMethod(handler, "t", handler, environmentClass,
+                    commentClass, commentHostClass, int.class, View.class);
+            module.addHook("comment translation long press", longPress, chain ->
+                    module.isOn(Setting.AI_COMMENT_TRANSLATION)
+                            ? proceedWithMenu(chain, menuContext(
+                                    chain.getArg(2), (TextView) chain.getArg(5)))
+                            : chain.proceed());
+        }
     }
 
-    private void installLongPressHook(String className) throws Throwable {
-        Class<?> handlerClass = module.load(classLoader, className);
-        List<Method> longPressMethods = new ArrayList<>();
-        for (Method method : handlerClass.getDeclaredMethods()) {
-            Class<?>[] parameters = method.getParameterTypes();
-            if (("t".equals(method.getName()) || "v".equals(method.getName()))
-                    && method.getReturnType() == boolean.class
-                    && parameters.length == 6
-                    && View.class.isAssignableFrom(parameters[5])) {
-                longPressMethods.add(method);
-            }
-        }
-        if (longPressMethods.isEmpty()) {
-            throw new NoSuchMethodException(className + ".t/v(..., View)");
-        }
-        for (Method target : longPressMethods) {
-            target.setAccessible(true);
-            module.addHook("comment translation long press "
-                            + handlerClass.getSimpleName() + "." + target.getName(),
-                    target, chain -> {
-                    View view = (View) chain.getArg(5);
-                    if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)
-                            || !(view instanceof TextView)) {
-                        return chain.proceed();
-                    }
-                    Object commentItem = chain.getArg(2);
-                    LongPressContext context = createLongPressContext(
-                            commentItem, (TextView) view, view.getContext());
-                    if (context == null || !isEligible(context)) {
-                        return chain.proceed();
-                    }
-                    module.debug("comment translation long press captured: rpid="
-                            + context.rpid + " type=" + context.type
-                            + " oid=" + context.oid
-                            + " switch=" + context.serverSwitch
-                            + " bridge=" + target.getName());
-                    return withPendingContext(context, chain::proceed);
-                });
-            module.info("comment translation long-press bridge ready: method=" + target);
-        }
+    private Object proceedWithMenu(XposedInterface.Chain chain, MenuContext context)
+            throws Throwable {
+        return context == null ? chain.proceed()
+                : HookApi.withScope(pendingMenu, context, chain::proceed);
     }
 
     private void installMenuHooks() throws Throwable {
-        Class<?> dialogClass = module.load(
-                classLoader,
-                "com.bilibili.app.comment3.ui.widget.menu.CommentMoreMenuDialog");
-        Class<?> themeModeClass = module.load(
-                classLoader, "com.bilibili.app.comment3.data.state.ThemeMode");
-        Method configureItems = module.declaredMethod(
-                dialogClass, "Gx", List.class, themeModeClass);
-        Class<?> holderClass = module.load(
-                classLoader, "com.bilibili.app.comment3.ui.widget.menu.c");
-        Method bindRow = module.declaredMethod(holderClass, "J3",
-                module.load(classLoader,
-                        "com.bilibili.app.comment3.data.model.CommentItem$MenuItem"),
-                module.load(classLoader, "sf3.l"));
-        menuHolderItemView = findExactViewField(holderClass.getSuperclass());
+        Class<?> dialogClass = load(COMMENT + "ui.widget.menu.CommentMoreMenuDialog");
+        Method setItems = module.declaredMethod(
+                dialogClass, "Gx", List.class, load(COMMENT + "data.state.ThemeMode"));
+        Method dismiss = module.publicMethod(dialogClass, "dismiss");
+        Class<?> rowClass = load(COMMENT + "ui.widget.menu.c");
+        Method bindRow = module.declaredMethod(rowClass, "J3", menuItemClass, load("sf3.l"));
+        Field rowView = rowClass.getField("itemView");
 
         module.addHook("comment translation menu row click", bindRow, chain -> {
             Object result = chain.proceed();
-            LongPressContext context = menuContext;
-            if (context == null || chain.getArg(0) != context.menuItem) {
-                return result;
-            }
-            try {
+            MenuContext context = shownMenu;
+            if (context != null && chain.getArg(0) == context.item) {
                 // Replaces the host's listener, which would copy the comment.
-                View row = (View) menuHolderItemView.get(chain.getThisObject());
-                row.setOnClickListener(view -> {
+                ((View) rowView.get(chain.getThisObject())).setOnClickListener(row -> {
                     // The menu stays on screen while it closes; take one tap.
-                    view.setOnClickListener(null);
+                    row.setOnClickListener(null);
                     try {
-                        onTranslationMenuClick(context, context.menuTitle);
+                        onMenuClick(context);
+                        Object dialog = context.dialog.get();
+                        if (dialog != null) {
+                            module.invoke(dismiss, dialog);
+                        }
                     } catch (Throwable throwable) {
-                        module.error("comment translation row click failed: rpid="
-                                + context.rpid + " title=" + context.menuTitle, throwable);
-                    } finally {
-                        dismissCommentMenu(view);
+                        module.error("comment translation click failed: rpid=" + context.rpid,
+                                throwable);
                     }
                 });
-                module.debug("comment translation row callback installed: rpid="
-                        + context.rpid + " title=" + context.menuTitle);
-            } catch (Throwable throwable) {
-                module.error("comment translation row callback installation failed",
-                        throwable);
             }
             return result;
         });
-        module.addHook("comment translation long-press menu injection", configureItems,
-                chain -> {
-                    LongPressContext context = pendingLongPress.get();
-                    if (context == null || !(chain.getArg(0) instanceof List)) {
-                        return chain.proceed();
-                    }
-                    Object[] args = chain.getArgs().toArray();
-                    try {
-                        args[0] = withTranslationItem((List<?>) args[0], context);
-                    } catch (Throwable throwable) {
-                        module.error("comment translation menu injection failed", throwable);
-                    }
-                    return chain.proceed(args);
-                });
-    }
-
-    private List<Object> withTranslationItem(List<?> original, LongPressContext context)
-            throws ReflectiveOperationException {
-        TranslationState state = stateFor(context.rpid);
-        ViewDisplayState displayState = viewDisplayStateFor(
-                context.view.get(), context.rpid, context.rawText);
-        context.menuTitle = state.loading.get()
-                ? TITLE_TRANSLATING
-                : displayState != null && displayState.showingTranslation
-                ? TITLE_SHOW_ORIGIN : TITLE_TRANSLATE;
-        @SuppressWarnings({"rawtypes", "unchecked"})
-        Object copyAction = Enum.valueOf((Class<? extends Enum>) menuActionClass, "COPY");
-        context.menuItem = menuItemConstructor.newInstance(copyAction, context.menuTitle, null);
-        menuContext = context;
-        List<Object> items = new ArrayList<>(original);
-        items.add(context.menuItem);
-        module.info("comment translation menu item injected: rpid=" + context.rpid
-                + " title=" + context.menuTitle + " originalItems=" + original.size());
-        return items;
-    }
-
-    private void installBindingHooks() throws Throwable {
-        // n3/o3 keep the rendered comment in the view's fullText field ("m"), so the bind hook
-        // reads it afterwards instead of hooking the setters, which would also force the large
-        // bind methods into the interpreter.
-        installBindingHook(
-                "com.bilibili.app.comment3.ui.holder.handle.CommentContentRichTextHandler",
-                "xi.m", module.declaredField(legacySetText.getDeclaringClass(), "m"));
-        installBindingHook(
-                "com.bilibili.app.comment3.ui.nextholder.handle."
-                        + "CommentNextContentRichTextHandler",
-                "xi.c0", module.declaredField(nextSetText.getDeclaringClass(), "m"));
-    }
-
-    private void installBindingHook(
-            String handlerName, String bindingName, Field fullText) throws Throwable {
-        Class<?> handlerClass = module.load(classLoader, handlerName);
-        Class<?> bindingClass = module.load(classLoader, bindingName);
-        Field textField = findUniqueTextViewField(bindingClass);
-        Method bind = null;
-        for (Method method : handlerClass.getDeclaredMethods()) {
-            Class<?>[] parameters = method.getParameterTypes();
-            if ("r".equals(method.getName())
-                    && parameters.length == 5
-                    && parameters[1] == bindingClass) {
-                bind = method;
-                break;
+        module.addHook("comment translation menu item", setItems, chain -> {
+            MenuContext context = pendingMenu.get();
+            if (context == null) {
+                return chain.proceed();
             }
-        }
-        if (bind == null) {
-            throw new NoSuchMethodException(handlerName + ".r(..., " + bindingName + ")");
-        }
-        bind.setAccessible(true);
-        module.addHook("comment translation bind " + handlerClass.getSimpleName(),
-                bind, chain -> {
-                    if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
-                        return chain.proceed();
-                    }
-                    Object commentItem = chain.getArg(0);
-                    TextView textView;
-                    long rpid;
-                    String rawText;
-                    ViewDisplayState previous;
-                    try {
-                        textView = (TextView) textField.get(chain.getArg(1));
-                        rpid = getCommentLong(commentItem, commentGetId);
-                        rawText = readRawText(commentItem);
-                        previous = displayStateOf(textView);
-                    } catch (Throwable throwable) {
-                        module.error("comment translation bind preparation failed: handler="
-                                + handlerClass.getSimpleName(), throwable);
-                        return chain.proceed();
-                    }
-
-                    Object result = chain.proceed();
-                    try {
-                        // Opus comments hide the text view and skip n3/o3, leaving a stale
-                        // fullText from the recycled row; they fall back to the raw text.
-                        Object rendered = textView.getVisibility() == View.VISIBLE
-                                ? fullText.get(textView) : null;
-                        boolean restoreTranslation = previous != null
-                                && previous.rpid == rpid
-                                && previous.showingTranslation;
-                        rememberBoundView(rpid, textView);
-                        TranslationState state;
-                        synchronized (states) {
-                            state = states.get(rpid);
-                        }
-                        String translatedText = state == null ? null : state.translatedText;
-                        CharSequence original = originalOrRaw(rendered instanceof CharSequence
-                                ? (CharSequence) rendered : null, rawText);
-                        ViewDisplayState displayState = new ViewDisplayState(rpid, original);
-                        displayState.showingTranslation = restoreTranslation
-                                && translatedText != null
-                                && !translatedText.isEmpty();
-                        textView.setTag(TAG_DISPLAY_STATE, displayState);
-                        // Guarded at the call site: textFingerprint() walks the whole comment
-                        // body, and this runs for every bound row while the list scrolls.
-                        if (module.isVerboseLoggingEnabled()) {
-                            module.debug("comment view bound: rpid=" + rpid
-                                    + " view=" + viewIdentity(textView)
-                                    + " previousRpid="
-                                    + (previous == null ? "none" : previous.rpid)
-                                    + " original=" + textFingerprint(original)
-                                    + " source="
-                                    + (rendered instanceof CharSequence ? "view" : "raw"));
-                        }
-                        if (module.isOn(Setting.AI_COMMENT_TRANSLATION)
-                                && displayState.showingTranslation) {
-                            setDisplayText(textView, state.translatedText);
-                            module.debug("comment translated text restored after bind: rpid="
-                                    + rpid + " chars=" + state.translatedText.length());
-                        }
-                    } catch (Throwable throwable) {
-                        module.error("comment translation bind handling failed: handler="
-                                + handlerClass.getSimpleName(), throwable);
-                    }
-                    return result;
-                });
-        module.info("comment translation binding ready: handler="
-                + handlerClass.getSimpleName() + " field=" + textField);
+            DisplayState display = displayState(context.view.get(), context.rpid);
+            Translation translation = translations.get(context.rpid);
+            String title = display != null && display.showingTranslation ? TITLE_SHOW_ORIGIN
+                    : translation != null && translation.loading.get()
+                    ? TITLE_TRANSLATING : TITLE_TRANSLATE;
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            Object copy = Enum.valueOf((Class<? extends Enum>) menuActionClass, "COPY");
+            context.item = newMenuItem.newInstance(copy, title, null);
+            context.dialog = new WeakReference<>(chain.getThisObject());
+            shownMenu = context;
+            List<Object> items = new ArrayList<>((List<?>) chain.getArg(0));
+            items.add(context.item);
+            return chain.proceed(new Object[]{items, chain.getArg(1)});
+        });
     }
 
-    private LongPressContext createLongPressContext(
-            Object commentItem, TextView view, Context fallbackContext)
-            throws Throwable {
-        if (commentItem == null) {
+    private void installBindingHook(Class<?> handler, Class<?> binding) throws Throwable {
+        Field textView = module.declaredField(binding, "b");
+        Method bind = module.declaredMethod(handler, "r", commentClass, binding,
+                environmentClass, commentHostClass, int.class);
+        module.addHook("comment translation binding", bind, chain -> {
+            if (!module.isOn(Setting.AI_COMMENT_TRANSLATION)) {
+                return chain.proceed();
+            }
+            TextView view = (TextView) textView.get(chain.getArg(1));
+            Object comment = chain.getArg(0);
+            long rpid = longOf(commentId, comment);
+            DisplayState previous = displayState(view, rpid);
+            Object result = chain.proceed();
+            DisplayState display = remember(view, rpid, comment);
+            // The host binds a row again in place, for example after a like.
+            Translation translation = previous != null && previous.showingTranslation
+                    ? translations.get(rpid) : null;
+            if (translation != null) {
+                display.showingTranslation = true;
+                setText(view, translation.text);
+            }
+            return result;
+        });
+    }
+
+    /** Returns null for a comment that cannot be translated. */
+    private MenuContext menuContext(Object comment, TextView view) throws Throwable {
+        long rpid = longOf(commentId, comment);
+        int serverSwitch = serverSwitches.getOrDefault(rpid, SWITCH_ABSENT);
+        if (serverSwitch == SWITCH_UNSUPPORTED || serverSwitch == SWITCH_ABSENT
+                && !looksLikeForeignLanguage(rawText(comment))) {
             return null;
         }
-        long rpid = getCommentLong(commentItem, commentGetId);
-        long oid = getCommentLong(commentItem, commentGetOid);
-        long type = getCommentLong(commentItem, commentGetType);
-        String raw = readRawText(commentItem);
-        int serverSwitch;
-        synchronized (serverSwitches) {
-            serverSwitch = serverSwitches.getOrDefault(rpid, 0);
+        if (view != null && displayState(view, rpid) == null) {
+            remember(view, rpid, comment);
         }
-        if (view != null) {
-            rememberBoundView(rpid, view);
-            viewDisplayStateFor(view, rpid, raw);
-        }
-        return new LongPressContext(
-                rpid, oid, type, raw, serverSwitch, view, fallbackContext);
+        return new MenuContext(
+                rpid, longOf(commentOid, comment), longOf(commentType, comment), view);
     }
 
-    private void rememberBoundView(long rpid, TextView view) {
-        synchronized (boundViews) {
-            boundViews.put(rpid, new WeakReference<>(view));
-        }
-    }
-
-    private TextView findBoundView(Object commentItem) throws Throwable {
-        if (commentItem == null) {
-            return null;
-        }
-        long rpid = getCommentLong(commentItem, commentGetId);
-        WeakReference<TextView> reference;
-        synchronized (boundViews) {
-            reference = boundViews.get(rpid);
-        }
-        TextView view = reference == null ? null : reference.get();
-        return isStillBound(view, rpid) ? view : null;
-    }
-
-    private LongPressContext matchingPendingContext(Object commentItem) throws Throwable {
-        LongPressContext pending = pendingLongPress.get();
-        if (pending == null || commentItem == null) {
-            return null;
-        }
-        long rpid = getCommentLong(commentItem, commentGetId);
-        return pending.rpid == rpid ? pending : null;
-    }
-
-    private Object withPendingContext(
-            LongPressContext context, HookCall action) throws Throwable {
-        LongPressContext previous = pendingLongPress.get();
-        pendingLongPress.set(context);
-        try {
-            return action.run();
-        } finally {
-            if (previous == null) {
-                pendingLongPress.remove();
-            } else {
-                pendingLongPress.set(previous);
-            }
-        }
-    }
-
-    private boolean isEligible(LongPressContext context) {
-        if (context.serverSwitch == SWITCH_UNSUPPORTED) {
-            return false;
-        }
-        if (context.serverSwitch == SWITCH_SHOW_TRANSLATION
-                || context.serverSwitch == SWITCH_SHOW_ORIGIN) {
-            return true;
-        }
-        boolean fallback = looksLikeForeignLanguage(context.rawText);
-        if (fallback) {
-            int count = fallbackEligibilityLogs.incrementAndGet();
-            if (count <= 30 || count % 100 == 0) {
-                module.debug("comment translation fallback eligibility: rpid="
-                        + context.rpid + " switch=" + context.serverSwitch
-                        + " rawChars=" + context.rawText.length()
-                        + " sample=" + summarize(context.rawText));
-            }
-        }
-        return fallback;
-    }
-
-    private void onTranslationMenuClick(LongPressContext context, String title) {
-        TranslationState state = stateFor(context.rpid);
-        TextView commentView = context.view.get();
-        ViewDisplayState displayState = viewDisplayStateFor(
-                commentView, context.rpid, context.rawText);
-        if (TITLE_SHOW_ORIGIN.equals(title)
-                || displayState != null && displayState.showingTranslation) {
-            if (displayState != null) {
-                displayState.showingTranslation = false;
-            }
-            CharSequence original = displayState == null
-                    ? context.rawText : displayState.originalRendered;
-            if (isStillBound(commentView, context.rpid) && hasText(original)) {
-                setDisplayText(commentView, original);
-            } else if (!hasText(original)) {
-                module.warn("comment original text restore skipped: empty snapshot rpid="
-                        + context.rpid + " rawChars=" + context.rawText.length());
-            }
-            module.info("comment translation switched to origin: rpid="
-                    + context.rpid
-                    + " view=" + viewIdentity(commentView)
-                    + " original=" + textFingerprint(original));
-            return;
-        }
-        if (state.loading.get() || TITLE_TRANSLATING.equals(title)) {
-            module.debug("duplicate comment translation request ignored: rpid="
-                    + context.rpid);
-            return;
-        }
-        if (state.translatedText != null && !state.translatedText.isEmpty()) {
-            if (isStillBound(commentView, context.rpid)) {
-                if (displayState != null) {
-                    displayState.showingTranslation = true;
-                }
-                setDisplayText(commentView, state.translatedText);
-            }
-            module.info("comment translation cache hit: rpid=" + context.rpid
-                    + " chars=" + state.translatedText.length());
-            return;
-        }
-
-        // Claim the slot atomically; two menu paths can reach this point concurrently.
-        if (!state.loading.compareAndSet(false, true)) {
-            module.debug("concurrent comment translation request ignored: rpid="
-                    + context.rpid);
-            return;
-        }
-        Runnable worker = () -> {
+    private void onMenuClick(MenuContext context) {
+        TextView view = context.view.get();
+        DisplayState display = displayState(view, context.rpid);
+        Translation translation = translations.computeIfAbsent(
+                context.rpid, ignored -> new Translation());
+        if (display != null && display.showingTranslation) {
+            display.showingTranslation = false;
+            setText(view, display.original);
+        } else if (translation.text != null) {
+            showTranslation(context, translation.text);
+        } else if (translation.loading.compareAndSet(false, true)) {
             try {
-                MossTranslationClient client = getOrCreateTranslationClient();
-                TranslateReplyCodec.TranslationPayload payload = client.translate(
-                        context.type, context.oid, context.rpid);
-                String translated = payload.message == null
-                        ? null : payload.message.trim();
-                if (translated == null || translated.isEmpty()) {
-                    throw new IllegalStateException(
-                            "TranslateReply returned no translated_content.message; rpids="
-                                    + payload.responseRpids
-                                    + " bytes=" + payload.responseBytes);
-                }
-                state.translatedText = translated;
-                mainHandler.post(() -> {
-                    TextView currentView = context.view.get();
-                    if (isStillBound(currentView, context.rpid)) {
-                        ViewDisplayState currentDisplay = viewDisplayStateFor(
-                                currentView, context.rpid, context.rawText);
-                        if (currentDisplay != null) {
-                            currentDisplay.showingTranslation = true;
-                        }
-                        setDisplayText(currentView, translated);
-                    }
-                    module.info("comment translation displayed: rpid="
-                            + context.rpid + " chars=" + translated.length()
-                            + " viewBound=" + isStillBound(currentView, context.rpid));
-                });
-            } catch (Throwable throwable) {
-                module.error("comment translation request failed: type="
-                        + context.type + " oid=" + context.oid
-                        + " rpid=" + context.rpid, throwable);
-                mainHandler.post(() -> {
-                    Context toastContext = context.viewContext();
-                    if (toastContext != null) {
-                        Toast.makeText(
-                                toastContext,
-                                "评论翻译失败，请稍后重试",
-                                Toast.LENGTH_SHORT).show();
-                    }
-                });
-            } finally {
-                state.loading.set(false);
-            }
-        };
-        try {
-            translationExecutor.execute(worker);
-        } catch (RejectedExecutionException rejected) {
-            state.loading.set(false);
-            module.warn("comment translation rejected; queue saturated: rpid=" + context.rpid);
-            Context toastContext = context.viewContext();
-            if (toastContext != null) {
-                Toast.makeText(toastContext, "翻译请求过多，请稍后重试", Toast.LENGTH_SHORT).show();
+                executor.execute(() -> translate(context, translation));
+            } catch (RejectedExecutionException rejected) {
+                translation.loading.set(false);
+                toast("翻译请求过多，请稍后重试");
             }
         }
     }
 
-    private MossTranslationClient getOrCreateTranslationClient() throws Throwable {
-        MossTranslationClient current = translationClient;
-        if (current != null) {
-            return current;
-        }
-        synchronized (translationClientLock) {
-            current = translationClient;
-            if (current != null) {
-                return current;
+    private void translate(MenuContext context, Translation translation) {
+        try {
+            String text = client().translate(context.type, context.oid, context.rpid);
+            if (text.isEmpty()) {
+                throw new IllegalStateException("the server sent no translation");
             }
-            module.info("comment translation Moss client initializing on demand");
-            current = new MossTranslationClient(module, classLoader);
-            translationClient = current;
-            return current;
+            translation.text = text;
+            mainHandler.post(() -> showTranslation(context, text));
+        } catch (Throwable throwable) {
+            module.error("comment translation failed: type=" + context.type
+                    + " oid=" + context.oid + " rpid=" + context.rpid, throwable);
+            mainHandler.post(() -> toast("评论翻译失败，请稍后重试"));
+        } finally {
+            translation.loading.set(false);
         }
     }
 
-    private void setDisplayText(TextView view, CharSequence text) {
-        if (view == null || text == null) {
-            return;
+    /** Built on the first request: it initializes host gRPC classes. */
+    private synchronized MossTranslationClient client() throws Throwable {
+        if (client == null) {
+            client = new MossTranslationClient(module, classLoader);
         }
+        return client;
+    }
+
+    private void showTranslation(MenuContext context, String text) {
+        TextView view = context.view.get();
+        DisplayState display = displayState(view, context.rpid);
+        if (display != null) {
+            display.showingTranslation = true;
+            setText(view, text);
+        }
+    }
+
+    private void setText(TextView view, CharSequence text) {
         try {
-            String className = view.getClass().getName();
-            Method setter = className.contains("NextExpandableTextView")
-                    ? nextSetText : legacySetText;
-            module.invoke(setter, view, text, false);
+            module.invoke(legacyTextView.isInstance(view) ? setLegacyText : setNextText,
+                    view, text, false);
             view.requestLayout();
         } catch (Throwable throwable) {
-            module.error("comment translation text update fallback: view="
-                    + view.getClass().getName(), throwable);
-            view.setText(text);
+            module.error("comment text update failed", throwable);
         }
     }
 
-    private boolean isStillBound(TextView view, long rpid) {
-        if (view == null) {
-            return false;
-        }
-        ViewDisplayState displayState = displayStateOf(view);
-        return displayState != null && displayState.rpid == rpid;
+    private DisplayState remember(TextView view, long rpid, Object comment) throws Throwable {
+        // Opus comments hide the text view, which then still holds a recycled row's text.
+        Field text = legacyTextView.isInstance(view) ? legacyText : nextText;
+        CharSequence rendered = view.getVisibility() == View.VISIBLE
+                ? (CharSequence) text.get(view) : null;
+        DisplayState display = new DisplayState(
+                rpid, hasText(rendered) ? rendered : rawText(comment));
+        view.setTag(TAG_DISPLAY_STATE, display);
+        boundViews.put(rpid, new WeakReference<>(view));
+        return display;
     }
 
-    private static ViewDisplayState displayStateOf(TextView view) {
-        Object tag = view.getTag(TAG_DISPLAY_STATE);
-        return tag instanceof ViewDisplayState ? (ViewDisplayState) tag : null;
+    /** What a view shows of a comment, or null when it shows another one. */
+    private static DisplayState displayState(TextView view, long rpid) {
+        DisplayState display = view == null
+                ? null : (DisplayState) view.getTag(TAG_DISPLAY_STATE);
+        return display != null && display.rpid == rpid ? display : null;
     }
 
-    private void dismissCommentMenu(View menuView) {
-        try {
-            Activity activity = unwrapActivity(menuView.getContext());
-            if (activity == null) {
-                module.warn("comment translation menu dismissal skipped: no activity");
-                return;
-            }
-            Method getManager = activity.getClass().getMethod("getSupportFragmentManager");
-            Object manager = getManager.invoke(activity);
-            Method findFragment = manager.getClass().getMethod(
-                    "findFragmentByTag", String.class);
-            Object fragment = findFragment.invoke(manager, "comment-more-menu");
-            if (fragment != null) {
-                fragment.getClass().getMethod("dismiss").invoke(fragment);
-            }
-        } catch (Throwable throwable) {
-            module.error("comment translation menu dismissal failed", throwable);
-        }
+    private TextView boundView(long rpid) {
+        WeakReference<TextView> reference = boundViews.get(rpid);
+        TextView view = reference == null ? null : reference.get();
+        return displayState(view, rpid) == null ? null : view;
     }
 
-    private static Activity unwrapActivity(Context context) {
-        Context current = context;
-        for (int depth = 0; current != null && depth < 12; depth++) {
-            if (current instanceof Activity) {
-                return (Activity) current;
-            }
-            if (!(current instanceof ContextWrapper)) {
-                return null;
-            }
-            Context next = ((ContextWrapper) current).getBaseContext();
-            if (next == current) {
-                return null;
-            }
-            current = next;
-        }
-        return null;
+    private long longOf(Method getter, Object comment) throws Throwable {
+        return (Long) module.invoke(getter, comment);
     }
 
-    private static Field findExactViewField(Class<?> owner) throws NoSuchFieldException {
-        try {
-            Field itemView = owner.getField("itemView");
-            if (View.class.isAssignableFrom(itemView.getType())) {
-                itemView.setAccessible(true);
-                return itemView;
-            }
-        } catch (NoSuchFieldException ignored) {
-            // Fall through for repackaged RecyclerView implementations.
-        }
-        for (Class<?> current = owner; current != null; current = current.getSuperclass()) {
-            for (Field field : current.getDeclaredFields()) {
-                if (field.getType() == View.class) {
-                    field.setAccessible(true);
-                    return field;
-                }
-            }
-        }
-        throw new NoSuchFieldException(owner.getName() + ".itemView");
+    private String rawText(Object comment) throws Throwable {
+        Object content = module.invoke(commentContent, comment);
+        String text = content == null ? null : (String) module.invoke(contentText, content);
+        return text == null ? "" : text;
     }
 
-    private static Field findUniqueTextViewField(Class<?> owner)
-            throws NoSuchFieldException {
-        Field match = null;
-        for (Field field : owner.getDeclaredFields()) {
-            if (!TextView.class.isAssignableFrom(field.getType())) {
-                continue;
-            }
-            if (match != null) {
-                throw new NoSuchFieldException(owner.getName()
-                        + " has multiple TextView fields: "
-                        + match.getName() + ", " + field.getName());
-            }
-            field.setAccessible(true);
-            match = field;
-        }
-        if (match == null) {
-            throw new NoSuchFieldException(owner.getName() + " has no TextView field");
-        }
-        return match;
+    private static void toast(String message) {
+        Toast.makeText(HostApplication.get(), message, Toast.LENGTH_SHORT).show();
     }
 
-    private long getCommentLong(Object commentItem, Method method) throws Throwable {
-        return ((Number) module.invoke(method, commentItem)).longValue();
-    }
-
-    private String readRawText(Object commentItem) throws Throwable {
-        Object content = module.invoke(commentGetContent, commentItem);
-        if (content == null) {
-            return "";
-        }
-        Object raw = module.invoke(richTextGetRaw, content);
-        return raw == null ? "" : raw.toString();
-    }
-
-    private ViewDisplayState viewDisplayStateFor(
-            TextView view,
-            long rpid,
-            String rawText) {
-        if (view == null) {
-            return null;
-        }
-        ViewDisplayState current = displayStateOf(view);
-        if (current != null && current.rpid == rpid) {
-            return current;
-        }
-        CharSequence original = originalOrRaw(null, rawText);
-        ViewDisplayState created = new ViewDisplayState(rpid, original);
-        view.setTag(TAG_DISPLAY_STATE, created);
-        if (module.isVerboseLoggingEnabled()) {
-            module.debug("comment view state recreated from model: rpid=" + rpid
-                    + " view=" + viewIdentity(view)
-                    + " original=" + textFingerprint(original));
-        }
-        return created;
-    }
-
-    private static CharSequence originalOrRaw(
-            CharSequence rendered,
-            String rawText) {
-        if (hasText(rendered)) {
-            return rendered;
-        }
-        return hasText(rawText) ? rawText : "";
-    }
-
-    private static int viewIdentity(TextView view) {
-        return view == null ? 0 : System.identityHashCode(view);
-    }
-
-    private static String textFingerprint(CharSequence value) {
-        String text = value == null ? "" : value.toString();
-        return "chars=" + text.length()
-                + ",hash=" + Integer.toHexString(text.hashCode());
+    private Class<?> load(String name) throws ClassNotFoundException {
+        return module.load(classLoader, name);
     }
 
     private static boolean hasText(CharSequence value) {
-        if (value == null) {
-            return false;
-        }
-        for (int index = 0; index < value.length(); index++) {
-            if (value.charAt(index) > ' ') {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private TranslationState stateFor(long rpid) {
-        synchronized (states) {
-            TranslationState state = states.get(rpid);
-            if (state == null) {
-                state = new TranslationState();
-                states.put(rpid, state);
-            }
-            return state;
-        }
+        return value != null && TextUtils.getTrimmedLength(value) > 0;
     }
 
     private static boolean looksLikeForeignLanguage(String text) {
@@ -927,66 +411,36 @@ public final class CommentTranslationHooks {
         return foreignLetters >= 3 && foreignLetters >= han;
     }
 
-    private static String summarize(String text) {
-        String value = text.replace('\n', ' ').replace('\r', ' ').trim();
-        return value.length() <= 80 ? value : value.substring(0, 80) + "...";
-    }
-
-    private static final class TranslationState {
+    private static final class Translation {
         final AtomicBoolean loading = new AtomicBoolean();
-        volatile String translatedText;
+        volatile String text;
     }
 
-    private static final class ViewDisplayState {
+    /** Tag of a comment's text view. Main thread only. */
+    private static final class DisplayState {
         final long rpid;
-        final CharSequence originalRendered;
-        volatile boolean showingTranslation;
+        final CharSequence original;
+        boolean showingTranslation;
 
-        ViewDisplayState(long rpid, CharSequence originalRendered) {
+        DisplayState(long rpid, CharSequence original) {
             this.rpid = rpid;
-            this.originalRendered = originalRendered;
+            this.original = original;
         }
     }
 
-    private static final class LongPressContext {
+    private static final class MenuContext {
         final long rpid;
         final long oid;
         final long type;
-        final String rawText;
-        final int serverSwitch;
         final WeakReference<TextView> view;
-        final WeakReference<Context> fallbackContext;
-        Object menuItem;
-        String menuTitle;
+        Object item;
+        WeakReference<Object> dialog;
 
-        LongPressContext(
-                long rpid,
-                long oid,
-                long type,
-                String rawText,
-                int serverSwitch,
-                TextView view,
-                Context fallbackContext) {
+        MenuContext(long rpid, long oid, long type, TextView view) {
             this.rpid = rpid;
             this.oid = oid;
             this.type = type;
-            this.rawText = rawText;
-            this.serverSwitch = serverSwitch;
             this.view = new WeakReference<>(view);
-            Context context = fallbackContext != null
-                    ? fallbackContext : view == null ? null : view.getContext();
-            this.fallbackContext = new WeakReference<>(context);
-        }
-
-        Context viewContext() {
-            TextView current = view.get();
-            return current == null ? fallbackContext.get() : current.getContext();
         }
     }
-
-    @FunctionalInterface
-    private interface HookCall {
-        Object run() throws Throwable;
-    }
-
 }

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.view.View;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.RestHookHub;
@@ -14,7 +15,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Collections;
-import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -33,10 +33,10 @@ public final class CompatFeatureHooks {
     private final Map<Activity, Boolean> walletActivities = Collections.synchronizedMap(
             new WeakHashMap<>());
 
-    private volatile Method cookieSync;
-    private volatile Method webViewGetSettings;
-    private volatile Method settingsGetUserAgent;
-    private volatile Method settingsSetUserAgent;
+    private Method cookieSync;
+    private Method webViewGetSettings;
+    private Method settingsGetUserAgent;
+    private Method settingsSetUserAgent;
 
     public CompatFeatureHooks(HookApi module, ClassLoader classLoader, RestHookHub restHub) {
         this.module = module;
@@ -45,12 +45,12 @@ public final class CompatFeatureHooks {
     }
 
     public void install() {
+        resolveCookieSync();
         module.installGroup("targeted Web main-process route", this::installWebRouteHook);
         module.installGroup("relation URL builders", this::installRelationBuilderHooks);
         module.installGroup("MWeb relation and wallet bridge", this::installMWebHooks);
         module.installGroup("targeted relation and wallet WebView", this::installWebViewHooks);
         module.installGroup("region endpoint", this::installRegionHook);
-        resolveCookieSync();
     }
 
     private void installWebRouteHook() throws Throwable {
@@ -92,9 +92,8 @@ public final class CompatFeatureHooks {
                     Object replacementRequest = module.invoke(builderBuild, builder);
                     Object response = module.invoke(
                             chainForward, routerChain, replacementRequest);
-                    module.info("compat Web route forced to main process: target=" + target
-                            + " host=" + safeHost(originalUri)
-                            + " path=" + safePath(originalUri));
+                    module.info("compat Web route forced to main process: "
+                            + HookApi.urlForLog(originalUri));
                     return response;
                 }
             } catch (Throwable throwable) {
@@ -121,8 +120,7 @@ public final class CompatFeatureHooks {
             Uri original = (Uri) result;
             Uri fixed = repairRelationUri(original);
             if (!fixed.equals(original)) {
-                module.info("relation URI repaired at source: type="
-                        + safeQuery(original, "type") + " host=" + safeHost(original));
+                module.info("relation URI repaired at source: " + HookApi.urlForLog(original));
             }
             return fixed;
         });
@@ -139,20 +137,15 @@ public final class CompatFeatureHooks {
             }
             Uri original = (Uri) result;
             Uri fixed = original;
-            Activity activity = hookChain.getThisObject() instanceof Activity
-                    ? (Activity) hookChain.getThisObject() : null;
+            Activity activity = (Activity) hookChain.getThisObject();
             if (isRelationUri(original) && module.isOn(Setting.RELATION_FIX)) {
                 fixed = repairRelationUri(original);
                 syncHostCookies(activity, "relation-H9");
-                module.info("relation H5 normalized: host=" + safeHost(fixed)
-                        + " type=" + safeQuery(fixed, "type"));
+                module.info("relation H5 normalized: " + HookApi.urlForLog(fixed));
             } else if (isWalletUri(original) && module.isOn(Setting.WALLET_FIX)) {
-                if (activity != null) {
-                    walletActivities.put(activity, Boolean.TRUE);
-                }
+                walletActivities.put(activity, Boolean.TRUE);
                 syncHostCookies(activity, "wallet-H9");
-                module.info("wallet H5 normalized: host=" + safeHost(original)
-                        + " path=" + safePath(original));
+                module.info("wallet H5 normalized: " + HookApi.urlForLog(original));
             }
             return fixed;
         });
@@ -190,45 +183,29 @@ public final class CompatFeatureHooks {
     private void installWebViewHooks() throws Throwable {
         Class<?> webViewClass = module.load(classLoader,
                 "com.bilibili.app.comm.bh.BiliWebView");
-        int count = 0;
-        for (Method method : webViewClass.getDeclaredMethods()) {
-            if (!"loadUrl".equals(method.getName())) {
-                continue;
+        Class<?> settingsClass = module.load(classLoader,
+                "com.bilibili.app.comm.bhwebview.api.IBiliWebSettings");
+        webViewGetSettings = module.declaredMethod(webViewClass, "getIBiliWebSettings");
+        settingsGetUserAgent = module.declaredMethod(settingsClass, "j");
+        settingsSetUserAgent = module.declaredMethod(settingsClass, "b", String.class);
+        XposedInterface.Hooker hooker = hookChain -> {
+            Uri uri = Uri.parse(String.valueOf(hookChain.getArg(0)));
+            TargetPage target = classify(uri);
+            if (!isEnabled(target)) {
+                return hookChain.proceed();
             }
-            Class<?>[] parameterTypes = method.getParameterTypes();
-            if (parameterTypes.length == 0 || parameterTypes[0] != String.class) {
-                continue;
-            }
-            method.setAccessible(true);
-            module.addHook("BiliWebView targeted loadUrl", method, hookChain -> {
-                String raw = String.valueOf(hookChain.getArg(0));
-                Uri uri;
-                try {
-                    uri = Uri.parse(raw);
-                } catch (Throwable ignored) {
-                    return hookChain.proceed();
-                }
-                TargetPage target = classify(uri);
-                if (!isEnabled(target)) {
-                    return hookChain.proceed();
-                }
-
-                Uri fixed = target == TargetPage.RELATION ? repairRelationUri(uri) : uri;
-                Object[] args = hookChain.getArgs().toArray();
-                args[0] = fixed.toString();
-                applyDomesticUserAgent(hookChain.getThisObject(), target);
-                syncHostCookies(contextFromWebView(hookChain.getThisObject()),
-                        target.name().toLowerCase(Locale.ROOT) + "-loadUrl");
-                module.info("target WebView load: target=" + target
-                        + " host=" + safeHost(fixed) + " path=" + safePath(fixed));
-                return hookChain.proceed(args);
-            });
-            count++;
-        }
-        if (count == 0) {
-            throw new NoSuchMethodException("BiliWebView has no declared String loadUrl");
-        }
-        module.info("target WebView hooks installed: overloads=" + count);
+            Uri fixed = target == TargetPage.RELATION ? repairRelationUri(uri) : uri;
+            Object[] args = hookChain.getArgs().toArray();
+            args[0] = fixed.toString();
+            applyDomesticUserAgent(hookChain.getThisObject(), target);
+            syncHostCookies(((View) hookChain.getThisObject()).getContext(), "loadUrl");
+            module.info("target WebView load: " + HookApi.urlForLog(fixed));
+            return hookChain.proceed(args);
+        };
+        module.addHook("BiliWebView targeted loadUrl",
+                module.declaredMethod(webViewClass, "loadUrl", String.class), hooker);
+        module.addHook("BiliWebView targeted loadUrl with headers",
+                module.declaredMethod(webViewClass, "loadUrl", String.class, Map.class), hooker);
     }
 
     private void installRegionHook() throws Throwable {
@@ -298,34 +275,12 @@ public final class CompatFeatureHooks {
 
     private void applyDomesticUserAgent(Object webView, TargetPage target) {
         try {
-            Method getSettings = webViewGetSettings;
-            if (getSettings == null) {
-                getSettings = findMethod(webView.getClass(), "getIBiliWebSettings");
-                webViewGetSettings = getSettings;
-            }
-            Object settings = module.invoke(getSettings, webView);
-            if (settings == null) {
-                return;
-            }
-            Method getUserAgent = settingsGetUserAgent;
-            Method setUserAgent = settingsSetUserAgent;
-            if (getUserAgent == null || setUserAgent == null
-                    || getUserAgent.getDeclaringClass() != settings.getClass()) {
-                getUserAgent = findMethod(settings.getClass(), "j");
-                setUserAgent = findMethod(settings.getClass(), "b", String.class);
-                settingsGetUserAgent = getUserAgent;
-                settingsSetUserAgent = setUserAgent;
-            }
-            Object value = module.invoke(getUserAgent, settings);
-            String userAgent = value == null ? "" : String.valueOf(value);
-            if (userAgent.contains("mobi_app/android_i")) {
-                module.invoke(setUserAgent, settings,
+            Object settings = module.invoke(webViewGetSettings, webView);
+            String userAgent = (String) module.invoke(settingsGetUserAgent, settings);
+            if (userAgent != null && userAgent.contains("mobi_app/android_i")) {
+                module.invoke(settingsSetUserAgent, settings,
                         userAgent.replace("mobi_app/android_i", "mobi_app/android"));
-                module.info("target WebView UA repaired: target=" + target
-                        + " android_i=false");
-            } else {
-                module.debug("target WebView UA unchanged: target=" + target
-                        + " hadAndroidI=" + userAgent.contains("android_i"));
+                module.info("target WebView UA repaired: target=" + target);
             }
         } catch (Throwable throwable) {
             module.error("target WebView UA repair failed: target=" + target, throwable);
@@ -344,16 +299,11 @@ public final class CompatFeatureHooks {
     }
 
     private void syncHostCookies(Context context, String source) {
-        Method method = cookieSync;
-        if (method == null || context == null) {
+        if (cookieSync == null || context == null) {
             return;
         }
-        Context appContext = context.getApplicationContext();
-        if (appContext == null) {
-            appContext = context;
-        }
         try {
-            module.invoke(method, null, appContext);
+            module.invoke(cookieSync, null, context.getApplicationContext());
             module.debug("host account Cookie synchronized: source=" + source);
         } catch (Throwable throwable) {
             module.error("host account Cookie sync failed: source=" + source, throwable);
@@ -389,16 +339,6 @@ public final class CompatFeatureHooks {
         return false;
     }
 
-    private Context contextFromWebView(Object webView) {
-        try {
-            Method getContext = findMethod(webView.getClass(), "getContext");
-            Object context = module.invoke(getContext, webView);
-            return context instanceof Context ? (Context) context : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     private TargetPage classify(Uri uri) {
         if (isRelationUri(uri)) {
             return TargetPage.RELATION;
@@ -426,37 +366,6 @@ public final class CompatFeatureHooks {
         return path != null && (path.equals(WALLET_PATH)
                 || path.startsWith(WALLET_PATH + "/")
                 || path.startsWith("/payplatform/"));
-    }
-
-    private static String safeHost(Uri uri) {
-        return uri == null ? "null" : String.valueOf(uri.getHost());
-    }
-
-    private static String safePath(Uri uri) {
-        return uri == null ? "null" : String.valueOf(uri.getPath());
-    }
-
-    private static String safeQuery(Uri uri, String key) {
-        if (uri == null) {
-            return "null";
-        }
-        String value = uri.getQueryParameter(key);
-        return value == null ? "null" : value;
-    }
-
-    private static Method findMethod(Class<?> owner, String name, Class<?>... parameterTypes)
-            throws NoSuchMethodException {
-        Class<?> current = owner;
-        while (current != null) {
-            try {
-                Method method = current.getDeclaredMethod(name, parameterTypes);
-                method.setAccessible(true);
-                return method;
-            } catch (NoSuchMethodException ignored) {
-                current = current.getSuperclass();
-            }
-        }
-        throw new NoSuchMethodException(owner.getName() + "." + name);
     }
 
     private enum TargetPage {

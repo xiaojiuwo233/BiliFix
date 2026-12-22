@@ -191,16 +191,26 @@ public final class RestHookHub {
     private Object runRequest(
             String url, String verb, XposedInterface.Chain chain, int index, Object[] args)
             throws Throwable {
-        List<RequestScope> scopes = requestScopes;
-        while (index < scopes.size() && !scopes.get(index).matches(url, verb)) {
-            index++;
+        for (int i = index; i < requestScopes.size(); i++) {
+            RequestScope scope = requestScopes.get(i);
+            if (scope.matches(url, verb)) {
+                int next = i + 1;
+                return scope.around(url, verb, chain, args,
+                        nextArgs -> runRequest(url, verb, chain, next, nextArgs));
+            }
         }
-        if (index >= scopes.size()) {
-            return args == null ? chain.proceed() : chain.proceed(args);
-        }
-        int next = index + 1;
-        return scopes.get(index).around(url, verb, chain, args,
-                nextArgs -> runRequest(url, verb, chain, next, nextArgs));
+        return args == null ? chain.proceed() : chain.proceed(args);
+    }
+
+    /** The host's user agent as another client would send it. */
+    public static String userAgentAs(String original, String mobiApp, String versionName,
+            int build, String channel) {
+        return original
+                .replace("BiliDroid/3.20.4", "BiliDroid/" + versionName)
+                .replace("mobi_app/android_i", "mobi_app/" + mobiApp)
+                .replace("build/8230800", "build/" + build)
+                .replace("innerVer/8230800", "innerVer/" + build)
+                .replace("channel/biliintl", "channel/" + channel);
     }
 
     private void installGroup(String label, HookApi.ThrowingAction action) {
@@ -208,5 +218,4 @@ public final class RestHookHub {
             module.installGroup("REST shared " + label, action);
         }
     }
-
 }

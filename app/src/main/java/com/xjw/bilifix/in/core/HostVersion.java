@@ -2,87 +2,43 @@ package com.xjw.bilifix.in.core;
 
 import static com.xjw.bilifix.in.core.ModuleConstants.TARGET_PACKAGE;
 
-import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 
-import java.lang.reflect.Method;
-
+/** The host's version. The 6.x hosts have different code, so they only get a notice. */
 public final class HostVersion {
-    private static final long VERSION_CODE_3204 = 8_230_800L;
-    private static final String VERSION_NAME_3204 = "3.20.4";
-    private static final String MODERN_SENTINEL =
+    private static final String MODERN_CLASS =
             "tv.danmaku.bili.khomeapi.service.HomeTabServiceKt";
 
-    private enum Compatibility {
-        SUPPORTED_3204,
-        COMPATIBLE_LEGACY_3X,
-        INCOMPATIBLE_KNOWN,
-        ASSUMED_LEGACY
-    }
-
-    private final Compatibility compatibility;
-    private final long versionCode;
     private final String versionName;
-    private final String detectionSource;
+    private final long versionCode;
+    private final boolean incompatible;
 
-    private HostVersion(
-            Compatibility compatibility,
-            long versionCode,
-            String versionName,
-            String detectionSource) {
-        this.compatibility = compatibility;
-        this.versionCode = versionCode;
+    private HostVersion(String versionName, long versionCode, boolean incompatible) {
         this.versionName = versionName;
-        this.detectionSource = detectionSource;
+        this.versionCode = versionCode;
+        this.incompatible = incompatible;
     }
 
     public static HostVersion detect(ClassLoader classLoader) {
-        PackageInfo packageInfo = currentPackageInfo();
-        if (packageInfo != null) {
-            long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                    ? packageInfo.getLongVersionCode()
-                    : packageInfo.versionCode;
-            String name = packageInfo.versionName;
-            boolean supported = VERSION_CODE_3204 == code
-                    && VERSION_NAME_3204.equals(name);
-            boolean modern6x = isModern6x(name, code);
-            return new HostVersion(
-                    supported ? Compatibility.SUPPORTED_3204
-                            : modern6x ? Compatibility.INCOMPATIBLE_KNOWN
-                            : Compatibility.COMPATIBLE_LEGACY_3X,
-                    code,
-                    name,
-                    "package-manager");
+        PackageInfo info = packageInfo();
+        if (info == null) {
+            boolean modern = isModernClassPresent(classLoader);
+            return new HostVersion(modern ? "6.x" : "unknown", -1L, modern);
         }
-
-        boolean modern = classExists(classLoader, MODERN_SENTINEL);
-        return new HostVersion(
-                modern
-                        ? Compatibility.INCOMPATIBLE_KNOWN
-                        : Compatibility.ASSUMED_LEGACY,
-                -1L,
-                modern ? "6.x" : "unknown-legacy",
-                modern ? "modern-class-sentinel" : "legacy-class-sentinel");
-    }
-
-    public boolean allowsLegacyHooks() {
-        return compatibility != Compatibility.INCOMPATIBLE_KNOWN;
+        long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode() : info.versionCode;
+        // Repackaged hosts can lose the name; 6.2.6 has the code 9060400.
+        return new HostVersion(info.versionName, code, info.versionName == null
+                ? code >= 9_060_400L : info.versionName.startsWith("6."));
     }
 
     public boolean isIncompatible() {
-        return compatibility == Compatibility.INCOMPATIBLE_KNOWN;
+        return incompatible;
     }
 
-    public boolean isExact3204() {
-        return compatibility == Compatibility.SUPPORTED_3204;
-    }
-
-    public boolean isModern6x() {
-        return isModern6x(versionName, versionCode);
-    }
-
+    /** Negative when it could not be read. */
     public long versionCode() {
         return versionCode;
     }
@@ -91,76 +47,29 @@ public final class HostVersion {
         return versionName;
     }
 
-    public String detectionSource() {
-        return detectionSource;
-    }
-
-    private static boolean isModern6x(String name, long code) {
-        return (name != null && (name.equals("6.x") || name.startsWith("6.")))
-                // 6.2.6 starts at 9060400; retain the code fallback if versionName is stripped.
-                || (name == null && code >= 9_060_400L);
-    }
-
     @Override
     public String toString() {
-        return "HostVersion{compatibility=" + compatibility
-                + ", versionName=" + versionName
-                + ", versionCode=" + versionCode
-                + ", source=" + detectionSource + '}';
+        return versionName + " (" + versionCode + (incompatible ? "), incompatible" : ")");
     }
 
-    private static boolean classExists(ClassLoader classLoader, String name) {
+    private static PackageInfo packageInfo() {
         try {
-            Class.forName(name, false, classLoader);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static PackageInfo currentPackageInfo() {
-        Context context = currentContext();
-        if (context == null) {
-            return null;
-        }
-        try {
+            // The Application does not exist yet.
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Object thread = activityThread.getMethod("currentActivityThread").invoke(null);
+            Context context = (Context) activityThread.getMethod("getSystemContext").invoke(thread);
             return context.getPackageManager().getPackageInfo(TARGET_PACKAGE, 0);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private static Context currentContext() {
-        Application application = currentApplication();
-        if (application != null) {
-            return application;
-        }
+    private static boolean isModernClassPresent(ClassLoader classLoader) {
         try {
-            Class<?> activityThread = Class.forName("android.app.ActivityThread");
-            Method currentThread = activityThread.getDeclaredMethod("currentActivityThread");
-            currentThread.setAccessible(true);
-            Object thread = currentThread.invoke(null);
-            if (thread == null) {
-                return null;
-            }
-            Method getSystemContext = activityThread.getDeclaredMethod("getSystemContext");
-            getSystemContext.setAccessible(true);
-            Object context = getSystemContext.invoke(thread);
-            return context instanceof Context ? (Context) context : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Application currentApplication() {
-        try {
-            Class<?> activityThread = Class.forName("android.app.ActivityThread");
-            Method currentApplication = activityThread.getDeclaredMethod("currentApplication");
-            currentApplication.setAccessible(true);
-            Object application = currentApplication.invoke(null);
-            return application instanceof Application ? (Application) application : null;
-        } catch (Throwable ignored) {
-            return null;
+            Class.forName(MODERN_CLASS, false, classLoader);
+            return true;
+        } catch (ClassNotFoundException ignored) {
+            return false;
         }
     }
 }

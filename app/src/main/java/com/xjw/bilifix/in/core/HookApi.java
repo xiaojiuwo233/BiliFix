@@ -96,6 +96,11 @@ public interface HookApi {
                 });
     }
 
+    /** A URL without its query, which can carry tokens and signatures. */
+    static String urlForLog(Object url) {
+        return String.valueOf(url).split("[?#]", 2)[0];
+    }
+
     /** Implements a host interface; {@code handler} only sees that interface's own methods. */
     static Object implement(Class<?> type, InvocationHandler handler) {
         return Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},

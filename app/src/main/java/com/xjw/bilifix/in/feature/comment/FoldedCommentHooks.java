@@ -8,7 +8,6 @@ import com.xjw.bilifix.in.core.Setting;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -138,7 +137,7 @@ public final class FoldedCommentHooks {
         }
         Request request;
         try {
-            request = Request.parse(kind, (byte[]) module.invoke(toByteArray, current[1]));
+            request = new Request(kind, (byte[]) module.invoke(toByteArray, current[1]));
         } catch (Throwable throwable) {
             logFailure("folded comments request unreadable; call left to host", throwable);
             return next.proceed(args);
@@ -152,27 +151,12 @@ public final class FoldedCommentHooks {
         }
         Object handler = current[2];
         Object[] wrapped = current.clone();
-        try {
-            wrapped[2] = Proxy.newProxyInstance(handlerClass.getClassLoader(),
-                    new Class<?>[]{handlerClass}, (proxy, method, methodArgs) -> {
-                        switch (method.getName()) {
-                            case "onNext":
-                                return module.invoke(
-                                        method, handler, offerFolded(kind, methodArgs[0]));
-                            case "hashCode":
-                                return System.identityHashCode(proxy);
-                            case "equals":
-                                return proxy == methodArgs[0];
-                            case "toString":
-                                return "BiliFixFoldedComments(" + handler + ")";
-                            default:
-                                return module.invoke(method, handler, methodArgs);
-                        }
-                    });
-        } catch (Throwable throwable) {
-            logFailure("folded comments handler not wrapped; call left to host", throwable);
-            return next.proceed(args);
-        }
+        wrapped[2] = HookApi.implement(handlerClass, (proxy, method, methodArgs) -> {
+            if ("onNext".equals(method.getName())) {
+                methodArgs[0] = offerFolded(kind, methodArgs[0]);
+            }
+            return module.invoke(method, handler, methodArgs);
+        });
         return next.proceed(wrapped);
     }
 
@@ -247,49 +231,10 @@ public final class FoldedCommentHooks {
 
     /** MixedCard{type=1, fold=5}, FoldCard{fold_pagination=2}, FeedPagination{size=1, offset=2}. */
     private static String foldSpec(byte[] card) {
-        long type = 0;
-        byte[] fold = null;
-        ProtoWire.Reader reader = new ProtoWire.Reader(card);
-        while (reader.hasRemaining()) {
-            int tag = reader.readTag();
-            if (tag == (1 << 3)) {
-                type = reader.readVarint();
-            } else if (tag == ((5 << 3) | ProtoWire.LENGTH_DELIMITED)) {
-                fold = reader.readBytes();
-            } else {
-                reader.skipField(tag & 7);
-            }
-        }
-        if (type != MIXED_CARD_FOLD || fold == null) {
-            return null;
-        }
-        byte[] pagination = null;
-        reader = new ProtoWire.Reader(fold);
-        while (reader.hasRemaining()) {
-            int tag = reader.readTag();
-            if (tag == ((2 << 3) | ProtoWire.LENGTH_DELIMITED)) {
-                pagination = reader.readBytes();
-            } else {
-                reader.skipField(tag & 7);
-            }
-        }
-        if (pagination == null) {
-            return null;
-        }
-        long pageSize = 0;
-        String offset = "";
-        reader = new ProtoWire.Reader(pagination);
-        while (reader.hasRemaining()) {
-            int tag = reader.readTag();
-            if (tag == (1 << 3)) {
-                pageSize = reader.readVarint();
-            } else if (tag == ((2 << 3) | ProtoWire.LENGTH_DELIMITED)) {
-                offset = reader.readString();
-            } else {
-                reader.skipField(tag & 7);
-            }
-        }
-        return offset.isEmpty() ? null : pageSize + ":" + offset;
+        byte[] pagination = ProtoWire.bytesAt(card, 5, 2);
+        String offset = ProtoWire.stringAt(pagination, 2);
+        return ProtoWire.varint(card, 1) != MIXED_CARD_FOLD || offset.isEmpty()
+                ? null : ProtoWire.varint(pagination, 1) + ":" + offset;
     }
 
     private void loadFoldPage(Kind kind, Object service, Request request, Object handler) {
@@ -316,40 +261,30 @@ public final class FoldedCommentHooks {
 
             MossRawRpc rpc = foldRpc();
             byte[] pageTemplate = template;
-            Object foldHandler = Proxy.newProxyInstance(handlerClass.getClassLoader(),
-                    new Class<?>[]{handlerClass}, (proxy, method, methodArgs) -> {
-                        switch (method.getName()) {
-                            case "onNext":
-                            case "onNextForAck":
-                                byte[] pageBytes;
-                                try {
-                                    pageBytes = foldPage(kind, rpc.bytes(methodArgs[0]),
-                                            pageTemplate, pageSize, encodedTemplate, offset);
-                                } catch (Throwable throwable) {
-                                    logFailure("folded comments page unreadable; list ended",
-                                            throwable);
-                                    pageBytes = page(kind, pageTemplate, null, "");
-                                }
-                                answer(answered, handler, kind, pageBytes);
-                                return "onNextForAck".equals(method.getName()) ? 0L : null;
-                            case "onError":
-                                logFailure("folded comments request failed; list ended",
-                                        methodArgs[0] instanceof Throwable
-                                                ? (Throwable) methodArgs[0] : null);
-                                answer(answered, handler, kind,
-                                        page(kind, pageTemplate, null, ""));
-                                return null;
-                            case "hashCode":
-                                return System.identityHashCode(proxy);
-                            case "equals":
-                                return proxy == methodArgs[0];
-                            case "toString":
-                                return "BiliFixFoldList(" + handler + ")";
-                            default:
-                                // onCompleted is sent by answer(); the rest carry nothing.
-                                return null;
+            Object foldHandler = HookApi.implement(handlerClass, (proxy, method, methodArgs) -> {
+                switch (method.getName()) {
+                    case "onNext":
+                    case "onNextForAck":
+                        byte[] pageBytes;
+                        try {
+                            pageBytes = foldPage(kind, rpc.bytes(methodArgs[0]),
+                                    pageTemplate, pageSize, encodedTemplate, offset);
+                        } catch (Throwable throwable) {
+                            logFailure("folded comments page unreadable; list ended", throwable);
+                            pageBytes = page(kind, pageTemplate, null, "");
                         }
-                    });
+                        answer(answered, handler, kind, pageBytes);
+                        return "onNextForAck".equals(method.getName()) ? 0L : null;
+                    case "onError":
+                        logFailure("folded comments request failed; list ended",
+                                (Throwable) methodArgs[0]);
+                        answer(answered, handler, kind, page(kind, pageTemplate, null, ""));
+                        return null;
+                    default:
+                        // onCompleted is sent by answer(); the rest carry nothing.
+                        return null;
+                }
+            });
             module.invoke(asyncUnaryCall, service, rpc.descriptor(),
                     rpc.message(foldRequest.toByteArray()), foldHandler, null);
         } catch (Throwable throwable) {
@@ -377,29 +312,16 @@ public final class FoldedCommentHooks {
     private byte[] foldPage(Kind kind, byte[] response, byte[] template, long pageSize,
             String encodedTemplate, String requestedOffset) {
         List<byte[]> replies = new ArrayList<>();
-        String next = "";
         ProtoWire.Reader reader = new ProtoWire.Reader(response);
         while (reader.hasRemaining()) {
             int tag = reader.readTag();
-            int field = tag >>> 3;
-            if ((tag & 7) != ProtoWire.LENGTH_DELIMITED) {
-                reader.skipField(tag & 7);
-            } else if (field == 1) {
+            if (tag == (1 << 3 | ProtoWire.LENGTH_DELIMITED)) {
                 replies.add(reader.readBytes());
-            } else if (field == 2) {
-                ProtoWire.Reader pagination = new ProtoWire.Reader(reader.readBytes());
-                while (pagination.hasRemaining()) {
-                    int pageTag = pagination.readTag();
-                    if (pageTag == ((1 << 3) | ProtoWire.LENGTH_DELIMITED)) {
-                        next = pagination.readString();
-                    } else {
-                        pagination.skipField(pageTag & 7);
-                    }
-                }
             } else {
                 reader.skipField(tag & 7);
             }
         }
+        String next = ProtoWire.stringAt(response, 2, 1);
         if (next.equals(requestedOffset)) {
             // A cursor that does not advance would reload this page forever.
             next = "";
@@ -463,41 +385,16 @@ public final class FoldedCommentHooks {
     }
 
     private static final class Request {
-        long oid;
-        long type;
-        String extra = "";
-        String offset = "";
+        final long oid;
+        final long type;
+        final String extra;
+        final String offset;
 
-        static Request parse(Kind kind, byte[] bytes) {
-            Request request = new Request();
-            ProtoWire.Reader reader = new ProtoWire.Reader(bytes);
-            while (reader.hasRemaining()) {
-                int tag = reader.readTag();
-                int field = tag >>> 3;
-                int wireType = tag & 7;
-                if (wireType == ProtoWire.VARINT && field == 1) {
-                    request.oid = reader.readVarint();
-                } else if (wireType == ProtoWire.VARINT && field == 2) {
-                    request.type = reader.readVarint();
-                } else if (wireType == ProtoWire.LENGTH_DELIMITED
-                        && field == kind.requestExtra) {
-                    request.extra = reader.readString();
-                } else if (wireType == ProtoWire.LENGTH_DELIMITED
-                        && field == kind.requestPagination) {
-                    ProtoWire.Reader pagination = new ProtoWire.Reader(reader.readBytes());
-                    while (pagination.hasRemaining()) {
-                        int pageTag = pagination.readTag();
-                        if (pageTag == ((2 << 3) | ProtoWire.LENGTH_DELIMITED)) {
-                            request.offset = pagination.readString();
-                        } else {
-                            pagination.skipField(pageTag & 7);
-                        }
-                    }
-                } else {
-                    reader.skipField(wireType);
-                }
-            }
-            return request;
+        Request(Kind kind, byte[] bytes) {
+            oid = ProtoWire.varint(bytes, 1);
+            type = ProtoWire.varint(bytes, 2);
+            extra = ProtoWire.stringAt(bytes, kind.requestExtra);
+            offset = ProtoWire.stringAt(bytes, kind.requestPagination, 2);
         }
     }
 }

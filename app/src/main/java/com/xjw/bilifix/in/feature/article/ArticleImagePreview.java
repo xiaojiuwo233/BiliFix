@@ -41,7 +41,7 @@ final class ArticleImagePreview {
     private final PageAccess pageAccess;
     private final Set<WebView> preparedBridges = Collections.synchronizedSet(
             Collections.newSetFromMap(new WeakHashMap<>()));
-    private volatile Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile Method columnWebViewGetBiliWebView;
     private volatile Method biliWebViewGetInnerView;
     private volatile Constructor<?> imageDataConstructor;
@@ -66,25 +66,25 @@ final class ArticleImagePreview {
 
     void install(ClassLoader classLoader) {
         module.installGroup("native column image viewer", () -> {
-            Class<?> imageDataClass = load(classLoader,
+            Class<?> imageDataClass = module.load(classLoader,
                     "com.bilibili.moduleservice.base.ImageData");
-            Class<?> imageViewerClass = load(classLoader,
+            Class<?> imageViewerClass = module.load(classLoader,
                     "com.bilibili.column.ui.detail.image.f");
             Constructor<?> dataConstructor = imageDataClass.getConstructor();
             Constructor<?> viewerConstructor = imageViewerClass.getConstructor();
-            Method viewerOpen = declaredMethod(imageViewerClass,
+            Method viewerOpen = module.declaredMethod(imageViewerClass,
                     "a", Context.class, List.class, int.class);
 
             imageDataConstructor = dataConstructor;
-            imageDataUrl = declaredField(imageDataClass, "url");
-            imageDataWidth = declaredField(imageDataClass, "width");
-            imageDataHeight = declaredField(imageDataClass, "height");
-            imageDataSize = declaredField(imageDataClass, "size");
-            imageDataOriginWidth = declaredField(imageDataClass, "originWidth");
-            imageDataOriginHeight = declaredField(imageDataClass, "originheight");
+            imageDataUrl = module.declaredField(imageDataClass, "url");
+            imageDataWidth = module.declaredField(imageDataClass, "width");
+            imageDataHeight = module.declaredField(imageDataClass, "height");
+            imageDataSize = module.declaredField(imageDataClass, "size");
+            imageDataOriginWidth = module.declaredField(imageDataClass, "originWidth");
+            imageDataOriginHeight = module.declaredField(imageDataClass, "originheight");
             nativeImageViewerConstructor = viewerConstructor;
             nativeImageViewerOpen = viewerOpen;
-            info("native image viewer resolved: delegate="
+            module.info("native image viewer resolved: delegate="
                     + imageViewerClass.getName() + " method=" + viewerOpen);
         });
     }
@@ -94,13 +94,12 @@ final class ArticleImagePreview {
             Object columnWebView,
             String loadUrl,
             String source) throws Throwable {
-
         Object biliWebView = columnWebView == null ? null
-                : invoke(columnWebViewGetBiliWebView, columnWebView);
+                : module.invoke(columnWebViewGetBiliWebView, columnWebView);
         Object innerView = biliWebView == null ? null
-                : invoke(biliWebViewGetInnerView, biliWebView);
+                : module.invoke(biliWebViewGetInnerView, biliWebView);
         if (!(innerView instanceof WebView)) {
-            warn("pre-load image bridge found unsupported inner WebView: source="
+            module.warn("pre-load image bridge found unsupported inner WebView: source="
                     + source + " class=" + (innerView == null
                     ? "null" : innerView.getClass().getName()));
             return false;
@@ -110,17 +109,17 @@ final class ArticleImagePreview {
         long urlCvid = parseArticleCvidFromLoadUrl(loadUrl);
         long activeCvid = pageAccess.getCvid(activity);
         long expectedCvid = urlCvid > 0L ? urlCvid : activeCvid;
-        boolean articleEnabled = isArticleFixEnabled();
+        boolean articleEnabled = module.isOn(Setting.ARTICLE_FIX);
         boolean nativeReady = isNativeImageViewerReady();
         boolean imagePreviewEnabled = articleEnabled && nativeReady;
         if (!articleEnabled) {
             try {
                 webView.removeJavascriptInterface(IMAGE_BRIDGE_NAME);
             } catch (Throwable throwable) {
-                debug("image bridge removal failed: " + throwable);
+                module.debug("image bridge removal failed: " + throwable);
             }
             preparedBridges.remove(webView);
-            info("pre-load image bridge disabled: source=" + source
+            module.info("pre-load image bridge disabled: source=" + source
                     + " cvid=" + expectedCvid
                     + " articleFix=false"
                     + " imagePreview=false"
@@ -132,18 +131,18 @@ final class ArticleImagePreview {
                     new ArticleImageBridge(this, activity, webView, expectedCvid),
                     IMAGE_BRIDGE_NAME);
             preparedBridges.add(webView);
-            info("pre-load image bridge attached: source=" + source
+            module.info("pre-load image bridge attached: source=" + source
                     + " cvid=" + expectedCvid
                     + " urlCvid=" + urlCvid
                     + " activeCvid=" + activeCvid
                     + " mainThread=" + (Looper.myLooper() == Looper.getMainLooper())
                     + " name=" + IMAGE_BRIDGE_NAME
                     + " imagePreview=" + imagePreviewEnabled
-                    + " target=" + safeSchema(loadUrl));
+                    + " target=" + HookApi.urlForLog(loadUrl));
             return true;
         } catch (Throwable throwable) {
             preparedBridges.remove(webView);
-            error("pre-load image bridge attachment failed: source=" + source
+            module.error("pre-load image bridge attachment failed: source=" + source
                     + " cvid=" + expectedCvid, throwable);
             return false;
         }
@@ -151,9 +150,9 @@ final class ArticleImagePreview {
 
     boolean isPrepared(WebView webView, long cvid) {
         boolean prepared = preparedBridges.contains(webView);
-        boolean enabled = isArticleFixEnabled();
+        boolean enabled = module.isOn(Setting.ARTICLE_FIX);
         boolean nativeReady = isNativeImageViewerReady();
-        debug("image bridge state at renderer injection: cvid=" + cvid
+        module.debug("image bridge state at renderer injection: cvid=" + cvid
                 + " prepared=" + prepared
                 + " enabled=" + enabled
                 + " nativeReady=" + nativeReady);
@@ -169,12 +168,12 @@ final class ArticleImagePreview {
             String path = uri.getPath();
             if (path != null && (path.startsWith("/read/native")
                     || path.startsWith("/read/mobile"))) {
-                return parsePositiveLong(uri.getQueryParameter("id"));
+                return ArticleHooks.parsePositiveLong(uri.getQueryParameter("id"));
             }
             if (path != null && path.startsWith("/read/cv")) {
                 String segment = uri.getLastPathSegment();
                 if (segment != null && segment.startsWith("cv")) {
-                    return parsePositiveLong(segment.substring(2));
+                    return ArticleHooks.parsePositiveLong(segment.substring(2));
                 }
             }
         } catch (Throwable ignored) {
@@ -184,15 +183,8 @@ final class ArticleImagePreview {
     }
 
     private boolean isNativeImageViewerReady() {
-        return imageDataConstructor != null
-                && imageDataUrl != null
-                && imageDataWidth != null
-                && imageDataHeight != null
-                && imageDataSize != null
-                && imageDataOriginWidth != null
-                && imageDataOriginHeight != null
-                && nativeImageViewerConstructor != null
-                && nativeImageViewerOpen != null;
+        // Resolved last.
+        return nativeImageViewerOpen != null;
     }
 
     private void handleImagePreviewRequest(
@@ -202,27 +194,22 @@ final class ArticleImagePreview {
             String imagesJson,
             int requestedIndex) {
         int jsonLength = imagesJson == null ? 0 : imagesJson.length();
-        debug("image preview requested: cvid=" + expectedCvid
+        module.debug("image preview requested: cvid=" + expectedCvid
                 + " requestedIndex=" + requestedIndex
                 + " jsonLength=" + jsonLength);
-        if (!isArticleFixEnabled()) {
-            info("image preview ignored by setting: cvid=" + expectedCvid);
+        if (!module.isOn(Setting.ARTICLE_FIX)) {
+            module.info("image preview ignored by setting: cvid=" + expectedCvid);
             return;
         }
         if (activity == null || webView == null || imagesJson == null
                 || imagesJson.isEmpty()
                 || imagesJson.length() > MAX_IMAGE_BRIDGE_JSON_LENGTH) {
-            warn("image preview rejected: cvid=" + expectedCvid
+            module.warn("image preview rejected: cvid=" + expectedCvid
                     + " activity=" + activity + " webView=" + webView
                     + " jsonLength=" + jsonLength);
             return;
         }
-        Handler handler = mainHandler;
-        if (handler == null) {
-            handler = new Handler(Looper.getMainLooper());
-            mainHandler = handler;
-        }
-        handler.post(() -> openNativeImageViewer(
+        mainHandler.post(() -> openNativeImageViewer(
                 activity, webView, expectedCvid, imagesJson, requestedIndex));
     }
 
@@ -234,11 +221,11 @@ final class ArticleImagePreview {
             int requestedIndex) {
         try {
             if (!isNativeImageViewerReady()) {
-                warn("image preview unavailable: native viewer was not resolved");
+                module.warn("image preview unavailable: native viewer was not resolved");
                 return;
             }
             if (activity.isFinishing() || activity.isDestroyed()) {
-                debug("image preview skipped for dead activity: cvid=" + expectedCvid);
+                module.debug("image preview skipped for dead activity: cvid=" + expectedCvid);
                 return;
             }
             long activeCvid = pageAccess.getCvid(activity);
@@ -246,9 +233,9 @@ final class ArticleImagePreview {
             boolean staleCvid = activeCvid <= 0L
                     || (expectedCvid > 0L && activeCvid != expectedCvid);
             if (staleCvid || !pageAccess.isTrustedArticleUrl(pageUrl)) {
-                warn("image preview rejected for stale or untrusted page: expectedCvid="
+                module.warn("image preview rejected for stale or untrusted page: expectedCvid="
                         + expectedCvid + " activeCvid=" + activeCvid
-                        + " page=" + safeSchema(pageUrl));
+                        + " page=" + HookApi.urlForLog(pageUrl));
                 return;
             }
 
@@ -266,7 +253,7 @@ final class ArticleImagePreview {
                 }
                 String url = normalizeImageUrl(source.optString("url", null));
                 if (url == null) {
-                    debug("image preview skipped invalid URL at sourceIndex=" + sourceIndex);
+                    module.debug("image preview skipped invalid URL at sourceIndex=" + sourceIndex);
                     continue;
                 }
                 Object data = imageDataConstructor.newInstance();
@@ -284,7 +271,7 @@ final class ArticleImagePreview {
                 imageData.add(data);
             }
             if (imageData.isEmpty()) {
-                warn("image preview rejected: no valid images, cvid=" + expectedCvid);
+                module.warn("image preview rejected: no valid images, cvid=" + expectedCvid);
                 return;
             }
             if (selectedIndex < 0) {
@@ -292,14 +279,14 @@ final class ArticleImagePreview {
                         Math.min(requestedIndex - first, imageData.size() - 1));
             }
 
-            invoke(nativeImageViewerOpen, nativeImageViewerConstructor.newInstance(),
+            module.invoke(nativeImageViewerOpen, nativeImageViewerConstructor.newInstance(),
                     activity, imageData, selectedIndex);
-            info("native image viewer opened: cvid=" + activeCvid
+            module.info("native image viewer opened: cvid=" + activeCvid
                     + " expectedCvid=" + expectedCvid
                     + " images=" + imageData.size()
                     + " selectedIndex=" + selectedIndex);
         } catch (Throwable throwable) {
-            error("native image viewer launch failed: cvid=" + expectedCvid
+            module.error("native image viewer launch failed: cvid=" + expectedCvid
                     + " requestedIndex=" + requestedIndex, throwable);
         }
     }
@@ -309,12 +296,7 @@ final class ArticleImagePreview {
             WebView webView,
             long expectedCvid,
             String requestedArticleUrl) {
-        Handler handler = mainHandler;
-        if (handler == null) {
-            handler = new Handler(Looper.getMainLooper());
-            mainHandler = handler;
-        }
-        handler.post(() -> copyLinkAndOpenIssue(
+        mainHandler.post(() -> copyLinkAndOpenIssue(
                 activity, webView, expectedCvid, requestedArticleUrl));
     }
 
@@ -324,10 +306,10 @@ final class ArticleImagePreview {
             long expectedCvid,
             String requestedArticleUrl) {
         try {
-            if (!isArticleFixEnabled() || activity == null || webView == null
+            if (!module.isOn(Setting.ARTICLE_FIX) || activity == null || webView == null
                     || activity.isFinishing() || activity.isDestroyed()) {
-                warn("article feedback rejected: cvid=" + expectedCvid
-                        + " articleFix=" + isArticleFixEnabled());
+                module.warn("article feedback rejected: cvid=" + expectedCvid
+                        + " articleFix=" + module.isOn(Setting.ARTICLE_FIX));
                 return;
             }
             long activeCvid = pageAccess.getCvid(activity);
@@ -337,17 +319,17 @@ final class ArticleImagePreview {
                     || (expectedCvid > 0L && activeCvid != expectedCvid);
             if (staleCvid || !pageAccess.isTrustedArticleUrl(pageUrl)
                     || articleUrl == null) {
-                warn("article feedback rejected for stale or untrusted page: expectedCvid="
+                module.warn("article feedback rejected for stale or untrusted page: expectedCvid="
                         + expectedCvid + " activeCvid=" + activeCvid
-                        + " page=" + safeSchema(pageUrl)
-                        + " report=" + safeSchema(requestedArticleUrl));
+                        + " page=" + HookApi.urlForLog(pageUrl)
+                        + " report=" + HookApi.urlForLog(requestedArticleUrl));
                 return;
             }
 
             ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(
                     Context.CLIPBOARD_SERVICE);
             if (clipboard == null) {
-                warn("article feedback could not access clipboard: cvid=" + activeCvid);
+                module.warn("article feedback could not access clipboard: cvid=" + activeCvid);
                 Toast.makeText(activity, "无法复制专栏链接", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -358,16 +340,16 @@ final class ArticleImagePreview {
             try {
                 activity.startActivity(intent);
                 Toast.makeText(activity, "专栏链接已复制", Toast.LENGTH_SHORT).show();
-                info("article feedback opened: cvid=" + activeCvid
-                        + " article=" + safeSchema(articleUrl));
+                module.info("article feedback opened: cvid=" + activeCvid
+                        + " article=" + HookApi.urlForLog(articleUrl));
             } catch (Throwable throwable) {
                 Toast.makeText(activity, "链接已复制，请前往GitHub反馈",
                         Toast.LENGTH_SHORT).show();
-                error("article feedback page launch failed: cvid=" + activeCvid,
+                module.error("article feedback page launch failed: cvid=" + activeCvid,
                         throwable);
             }
         } catch (Throwable throwable) {
-            error("article feedback failed: cvid=" + expectedCvid, throwable);
+            module.error("article feedback failed: cvid=" + expectedCvid, throwable);
         }
     }
 
@@ -416,67 +398,6 @@ final class ArticleImagePreview {
             return uri.toString();
         } catch (Throwable ignored) {
             return null;
-        }
-    }
-
-    private boolean isArticleFixEnabled() {
-        return module.isOn(Setting.ARTICLE_FIX);
-    }
-
-    private Class<?> load(ClassLoader loader, String name) throws ClassNotFoundException {
-        return module.load(loader, name);
-    }
-
-    private Method declaredMethod(Class<?> owner, String name, Class<?>... parameterTypes)
-            throws NoSuchMethodException {
-        return module.declaredMethod(owner, name, parameterTypes);
-    }
-
-    private Field declaredField(Class<?> owner, String name) throws NoSuchFieldException {
-        return module.declaredField(owner, name);
-    }
-
-    private Object invoke(Method method, Object receiver, Object... args) throws Throwable {
-        return module.invoke(method, receiver, args);
-    }
-
-    private void debug(String message) {
-        module.debug(message);
-    }
-
-    private void info(String message) {
-        module.info(message);
-    }
-
-    private void warn(String message) {
-        module.warn(message);
-    }
-
-    private void error(String message, Throwable throwable) {
-        module.error(message, throwable);
-    }
-
-    private static String safeSchema(String schema) {
-        if (schema == null) {
-            return "null";
-        }
-        try {
-            Uri uri = Uri.parse(schema);
-            return uri.getScheme() + "://" + uri.getHost() + uri.getPath();
-        } catch (Throwable ignored) {
-            return "<invalid-schema>";
-        }
-    }
-
-    private static long parsePositiveLong(String value) {
-        if (value == null || value.isEmpty()) {
-            return 0L;
-        }
-        try {
-            long parsed = Long.parseLong(value);
-            return parsed > 0L ? parsed : 0L;
-        } catch (NumberFormatException ignored) {
-            return 0L;
         }
     }
 

@@ -124,7 +124,7 @@ public final class WebViewThemeHooks {
             }
             Object[] args = hookChain.getArgs().toArray();
             args[0] = themed;
-            module.info("Aghanim initial URL themed: host=" + safeHost(themed)
+            module.info("Aghanim initial URL themed: " + HookApi.urlForLog(themed)
                     + " night=" + (themed.getQueryParameter("night") != null)
                     + " nativeTheme=" + themed.getQueryParameter("native.theme"));
             return hookChain.proceed(args);
@@ -228,10 +228,6 @@ public final class WebViewThemeHooks {
 
     private static boolean isDomain(String host, String root) {
         return host.equals(root) || host.endsWith('.' + root);
-    }
-
-    private static String safeHost(Uri uri) {
-        return uri == null ? "null" : String.valueOf(uri.getHost());
     }
 
     private static String colorHex(int color) {
