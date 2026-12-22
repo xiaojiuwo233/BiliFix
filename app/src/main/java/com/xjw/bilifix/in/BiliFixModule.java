@@ -142,10 +142,6 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         features.add(new Feature("paid emoticon",
                 settingsManager::isPaidEmoticonFixEnabled,
                 () -> new PaidEmoticonHooks(this, classLoader, rest).install()));
-        features.add(new Feature("profile IP location",
-                () -> settingsManager.isProfileIpLocationEnabled()
-                        || settingsManager.isSpaceDomesticModulesEnabled(),
-                () -> ipLocationHooks().installProfile()));
         features.add(new Feature("comment IP location",
                 settingsManager::isCommentIpLocationEnabled,
                 () -> ipLocationHooks().installComment()));
@@ -162,6 +158,10 @@ public final class BiliFixModule extends XposedModule implements HookApi {
             features.add(new Feature("Story accurate seek",
                     settingsManager::isStoryAccurateSeekEnabled,
                     () -> new StoryAccurateSeekHooks(this, classLoader, ijkOptions).install()));
+            features.add(new Feature("profile IP location",
+                    () -> settingsManager.isProfileIpLocationEnabled()
+                            || settingsManager.isSpaceDomesticModulesEnabled(),
+                    () -> ipLocationHooks().installProfile()));
             features.add(new Feature("dynamic article",
                     settingsManager::isDynamicArticleFixEnabled,
                     () -> new DynamicArticleIdentityHooks(this, classLoader, moss).install()));

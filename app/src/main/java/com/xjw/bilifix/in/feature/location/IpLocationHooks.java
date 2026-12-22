@@ -4,10 +4,9 @@ import android.content.Context;
 import android.net.Uri;
 
 import com.xjw.bilifix.in.core.HookApi;
-import com.xjw.bilifix.in.core.HookApi.ThrowingSupplier;
 import com.xjw.bilifix.in.core.HostApplication;
 import com.xjw.bilifix.in.core.MossHookHub;
-import com.xjw.bilifix.in.core.MossTransportHooks;
+import com.xjw.bilifix.in.core.MossIdentity;
 import com.xjw.bilifix.in.core.RestHookHub;
 
 import java.lang.reflect.Field;
@@ -16,34 +15,38 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.WeakHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.api.XposedInterface;
 
-/** Supplies a compatible request identity needed by the host's existing IP location UI. */
+/** Supplies the request identity the server needs for IP locations and domestic profile modules. */
 public final class IpLocationHooks {
-    private static final String APPKEY_POLICY = "preserve-host-appkey";
-    private static final String PROFILE_MOBI_APP = "android";
-    private static final int PROFILE_BUILD = 8880300;
-    private static final int PROFILE_APP_ID = 1;
-    private static final String PROFILE_VERSION_NAME = "8.88.0";
-    private static final String PROFILE_CHANNEL = "master";
-    private static final String PROFILE_STATISTICS =
-            "{\"appId\":1,\"platform\":3,\"version\":\"8.88.0\",\"abtest\":\"\"}";
-    private static final String COMMENT_MOBI_APP = "android_hd";
-    private static final int COMMENT_BUILD = 2001100;
-    private static final int COMMENT_APP_ID = 5;
-    private static final String COMMENT_VERSION_NAME = "2.0.1";
-    private static final String COMMENT_CHANNEL = "master";
-    private static final String REPLY_SERVICE =
-            "bilibili.main.community.reply.v1.Reply/";
     private static final String PROFILE_PATH = "/x/v2/space";
-    private static final String COMMENT_REST_PATH_PREFIX = "/x/v2/reply";
+    private static final String COMMENT_PATH_PREFIX = "/x/v2/reply";
+    private static final String REPLY_SERVICE = "bilibili.main.community.reply.v1.Reply/";
+    private static final String AUTHORIZATION_PREFIX = "identify_v1 ";
+    private static final String CHANNEL = "master";
+    private static final int COMMENT_APP_ID = 5;
+
+    private enum Identity {
+        PROFILE("android", 8880300, "8.88.0",
+                "{\"appId\":1,\"platform\":3,\"version\":\"8.88.0\",\"abtest\":\"\"}"),
+        COMMENT("android_hd", 2001100, "2.0.1", null);
+
+        final String mobiApp;
+        final int build;
+        final String versionName;
+        final String statistics;
+
+        Identity(String mobiApp, int build, String versionName, String statistics) {
+            this.mobiApp = mobiApp;
+            this.build = build;
+            this.versionName = versionName;
+            this.statistics = statistics;
+        }
+    }
 
     /** BiliSpace fields that only ever carry domestic-exclusive modules. */
     private static final String[] MODULE_FIELDS = {
@@ -64,16 +67,10 @@ public final class IpLocationHooks {
             "contractResource",         // contract_resource
     };
 
-    /** Same idea for the int-typed flags: a non-zero value alone is enough to draw a module. */
-    private static final String[] MODULE_INT_FIELDS = {
-            "mallType",                 // ad_shop_type: drives the 小店 row on its own
-    };
-
-    /** Params are logged on first sight, so this list can be tightened from real responses. */
-    private static final Set<String> DOMESTIC_TAB_PARAMS = immutableSet(
+    private static final Set<String> DOMESTIC_TAB_PARAMS = setOf(
             "shop", "mall", "cheese", "class", "game", "comic", "elec", "charge", "nft");
 
-    private static final Set<String> COMMENT_RPC_READ_METHODS = immutableSet(
+    private static final Set<String> COMMENT_READ_METHODS = setOf(
             "MainList",
             "DetailList",
             "DialogList",
@@ -83,7 +80,7 @@ public final class IpLocationHooks {
             "SearchItemPreHook",
             "ShareRepliesInfo");
 
-    private static final Set<String> COMMENT_REST_READ_PATHS = immutableSet(
+    private static final Set<String> COMMENT_READ_PATHS = setOf(
             "/x/v2/reply",
             "/x/v2/reply/main",
             "/x/v2/reply/reply",
@@ -96,17 +93,8 @@ public final class IpLocationHooks {
     private final ClassLoader classLoader;
     private final MossHookHub mossHub;
     private final RestHookHub restHub;
-    private final ThreadLocal<RequestScope> requestScope = new ThreadLocal<>();
-    private final Map<Object, RequestScope> mossCallScopes =
-            Collections.synchronizedMap(new WeakHashMap<>());
-    private final AtomicInteger requestLogCount = new AtomicInteger();
-    private final AtomicInteger transportLogCount = new AtomicInteger();
-    private final AtomicInteger transportRewriteLogCount = new AtomicInteger();
-    private final AtomicInteger transportRepairLogCount = new AtomicInteger();
-    private final AtomicInteger profileFilterLogCount = new AtomicInteger();
-    private final Set<String> observedTabParams =
-            Collections.synchronizedSet(new HashSet<>());
-    private boolean restIdentityInstalled;
+    private final ThreadLocal<Identity> restIdentity = new ThreadLocal<>();
+    private boolean restIdentityRegistered;
 
     public IpLocationHooks(HookApi module, ClassLoader classLoader,
             MossHookHub mossHub, RestHookHub restHub) {
@@ -118,952 +106,188 @@ public final class IpLocationHooks {
 
     /** Profile half: also carries the domestic space modules, so either switch installs it. */
     public void installProfile() {
-        installRestIdentityOnce();
-        module.installGroup("profile response filter", this::installProfileResponseFilter);
+        registerRestIdentity();
+        module.installGroup("profile response filter", this::installProfileFilter);
     }
 
     /** Comment half: deprecated, the host now receives comment locations natively. */
     public void installComment() {
-        installRestIdentityOnce();
-        module.installGroup("Moss comment request identity", this::installMossIdentityHooks);
+        registerRestIdentity();
+        module.installGroup("comment request identity", this::registerCommentIdentity);
     }
 
-    // One REST scope classifies both profile and comment requests, so whichever half is
-    // enabled first registers it; isMasqueradeEnabled() keeps the other half transparent.
-    private void installRestIdentityOnce() {
-        if (restIdentityInstalled) {
+    private boolean isEnabled(Identity identity) {
+        return identity == Identity.PROFILE
+                ? module.isProfileIpLocationEnabled() || module.isSpaceDomesticModulesEnabled()
+                : module.isCommentIpLocationEnabled();
+    }
+
+    private void registerRestIdentity() {
+        if (restIdentityRegistered) {
             return;
         }
-        restIdentityInstalled = true;
-        module.installGroup("profile and REST comment request identity",
-                this::installRestIdentityHooks);
-    }
-
-    private boolean isMasqueradeEnabled(ScopeKind kind) {
-        if (kind == ScopeKind.PROFILE_REST) {
-            return module.isProfileIpLocationEnabled()
-                    || module.isSpaceDomesticModulesEnabled();
-        }
-        return module.isCommentIpLocationEnabled();
-    }
-
-    private void installRestIdentityHooks() throws Throwable {
+        restIdentityRegistered = true;
         restHub.addRequestScope(new RestHookHub.RequestScope() {
             @Override
             public boolean matches(String url, String verb) {
-                return (url.contains(PROFILE_PATH) || url.contains(COMMENT_REST_PATH_PREFIX))
-                        && classifyRestRequest(url, verb) != null;
+                Identity identity = identityOf(url, verb);
+                return identity != null && isEnabled(identity);
             }
 
             @Override
             public Object around(String url, String verb, XposedInterface.Chain chain,
                     Object[] args, RestHookHub.Next next) throws Throwable {
-                ScopeKind kind = classifyRestRequest(url, verb);
-                if (kind == null) {
-                    return next.proceed(args);
-                }
-                module.ensureFeatureSettings(currentApplication());
-                if (!isMasqueradeEnabled(kind)) {
-                    return next.proceed(args);
-                }
-                Uri uri = Uri.parse(url);
-                String source = kind.logName + " " + uri.getHost() + uri.getEncodedPath();
-                logTargetRequest(kind, source);
-                return withScope(kind, source, () -> next.proceed(args));
+                return HookApi.withScope(
+                        restIdentity, identityOf(url, verb), () -> next.proceed(args));
             }
         });
-
         restHub.addCommonParamListener(value -> {
-            RequestScope scope = requestScope.get();
-            if (scope == null || !scope.kind.isRest() || !isMasqueradeEnabled(scope.kind)) {
+            Identity identity = restIdentity.get();
+            if (identity == null) {
                 return;
             }
-            if (!(value instanceof Map)) {
-                module.warn("IP location REST parameters unavailable: source="
-                        + scope.source + " value=" + summarize(value));
-                return;
-            }
+            // The appkey stays the host's: it decides which secret signs the query.
             @SuppressWarnings("unchecked")
             Map<Object, Object> parameters = (Map<Object, Object>) value;
-            boolean profile = scope.kind == ScopeKind.PROFILE_REST;
-            String mobiApp = profile ? PROFILE_MOBI_APP : COMMENT_MOBI_APP;
-            parameters.put("mobi_app", mobiApp);
-            parameters.put("build",
-                    String.valueOf(profile ? PROFILE_BUILD : COMMENT_BUILD));
-            parameters.put("channel", profile ? PROFILE_CHANNEL : COMMENT_CHANNEL);
-            if (profile) {
-                parameters.put("statistics", PROFILE_STATISTICS);
-            }
-            if (module.isVerboseLoggingEnabled()) {
-                module.debug("IP location REST parameters rewritten: source="
-                        + scope.source + " mobi_app=" + mobiApp
-                        + " build=" + parameters.get("build")
-                        + " appkey=" + APPKEY_POLICY);
+            parameters.put("mobi_app", identity.mobiApp);
+            parameters.put("build", String.valueOf(identity.build));
+            parameters.put("channel", CHANNEL);
+            if (identity.statistics != null) {
+                parameters.put("statistics", identity.statistics);
             }
         });
-
         restHub.addUserAgentRewriter(original -> {
-            RequestScope scope = requestScope.get();
-            if (scope == null || !scope.kind.isRest() || !isMasqueradeEnabled(scope.kind)) {
-                return original;
-            }
-            String rewritten = rewriteRestUserAgent(original, scope.kind);
-            if (!original.equals(rewritten) && module.isVerboseLoggingEnabled()) {
-                module.debug("IP location REST user agent rewritten: source="
-                        + scope.source);
-            }
-            return rewritten;
+            Identity identity = restIdentity.get();
+            return identity == null ? original : original
+                    .replace("BiliDroid/3.20.4", "BiliDroid/" + identity.versionName)
+                    .replace("mobi_app/android_i", "mobi_app/" + identity.mobiApp)
+                    .replace("build/8230800", "build/" + identity.build)
+                    .replace("innerVer/8230800", "innerVer/" + identity.build)
+                    .replace("channel/biliintl", "channel/" + CHANNEL);
         });
     }
 
-    private void installMossIdentityHooks() throws Throwable {
-        CommentAuthCoordinator resolvedAuth = null;
-        try {
-            resolvedAuth = new CommentAuthCoordinator(
-                    module, classLoader, this::currentCommentSource);
-        } catch (Throwable throwable) {
-            module.error("IP location comment authentication unavailable", throwable);
+    private static Identity identityOf(String url, String verb) {
+        if (!"GET".equalsIgnoreCase(verb)
+                || !(url.contains(PROFILE_PATH) || url.contains(COMMENT_PATH_PREFIX))) {
+            return null;
         }
-        CommentAuthCoordinator authForMetadata = resolvedAuth;
-
-        ProtoRewriter metadataIdentity = new ProtoIdentityRewriter(
-                module, classLoader, "com.bapis.bilibili.metadata.Metadata", false);
-        ProtoRewriter metadata = authForMetadata == null
-                ? metadataIdentity
-                : composeRewriters(metadataIdentity, source -> {
-                    CommentAuthCoordinator.MetadataRewrite rewrite =
-                            authForMetadata.rewriteMetadata(source);
-                    return new ProtoRewriteResult(
-                            rewrite.bytes,
-                            "accessKey=unchanged",
-                            rewrite.changed ? "accessKey=updated" : "accessKey=unchanged",
-                            rewrite.changed);
-                });
-        ProtoIdentityRewriter device = new ProtoIdentityRewriter(
-                module, classLoader, "com.bapis.bilibili.metadata.device.Device", true);
-        ProtoFawkesCommentReadRewriter fawkes = new ProtoFawkesCommentReadRewriter(
-                module, classLoader,
-                "com.bapis.bilibili.metadata.fawkes.FawkesReq");
-        Class<?> metadataFactoryClass = module.load(classLoader, "if1.a");
-        registerProtoRewriter("IP location Moss metadata", MossHookHub.Factory.METADATA, metadata);
-        registerProtoRewriter("IP location Moss device", MossHookHub.Factory.DEVICE, device);
-        registerProtoRewriter("IP location Moss Fawkes", MossHookHub.Factory.FAWKES, fawkes);
-        if (resolvedAuth != null) {
-            CommentAuthCoordinator auth = resolvedAuth;
-            module.installGroup("comment authentication repair",
-                    () -> auth.install(metadataFactoryClass));
+        Uri uri = Uri.parse(url);
+        String path = uri.getEncodedPath();
+        if ("app.bilibili.com".equalsIgnoreCase(uri.getHost()) && PROFILE_PATH.equals(path)) {
+            return Identity.PROFILE;
         }
+        return "api.bilibili.com".equalsIgnoreCase(uri.getHost())
+                && COMMENT_READ_PATHS.contains(path) ? Identity.COMMENT : null;
+    }
 
-        mossHub.addUnaryCallScope(new MossHookHub.UnaryCallScope() {
-            @Override
-            public boolean matches(String fullMethodName) {
-                return isCommentReadRpc(fullMethodName);
-            }
-
-            @Override
-            public Object around(String fullMethodName, XposedInterface.Chain chain,
-                    Object[] args, MossHookHub.Next next) throws Throwable {
-                module.ensureFeatureSettings(currentApplication());
-                if (!module.isCommentIpLocationEnabled()) {
-                    return next.proceed(args);
-                }
-                if (currentCommentSource() != null) {
-                    return next.proceed(args);
-                }
-                String source = "Moss " + fullMethodName;
-                logTargetRequest(ScopeKind.COMMENT_RPC, source);
-                return withScope(ScopeKind.COMMENT_RPC, source, () -> next.proceed(args));
-            }
-        });
-
-        module.installGroup("gRPC final transport", this::registerMossGrpcTransportScopes);
-        module.installGroup("gRPC final header rewrite",
-                () -> registerMossGrpcHeaderRewrites(metadata, device, fawkes));
-        registerMossOkHttpScopes();
-        module.installGroup("OkHttp encoded header fallback",
-                () -> installEncodedMossHeaderHooks(
-                        metadataFactoryClass, metadata, device, fawkes));
-
+    private void registerCommentIdentity() throws Throwable {
+        Class<?> accountClass = module.load(classLoader, "com.bilibili.lib.accounts.i");
+        Method accountInstance = module.declaredMethod(accountClass, "i", Context.class);
+        Method accountAccessKey = module.declaredMethod(accountClass, "j");
+        Identity identity = Identity.COMMENT;
         mossHub.addOutgoingHeaderRewriter(module::isCommentIpLocationEnabled,
-                IpLocationHooks::isCommentReadRpc, (source, headers) ->
-                withScope(ScopeKind.COMMENT_RPC, source, () -> {
-                    rewriteOutgoingHeader(headers, "x-bili-metadata-bin", metadataIdentity, source);
-                    rewriteOutgoingHeader(headers, "x-bili-device-bin", device, source);
-                    rewriteOutgoingHeader(headers, "x-bili-fawkes-req-bin", fawkes, source);
-                    if (authForMetadata != null) {
-                        authForMetadata.repairFinalHeaders(source, headers);
+                rpc -> rpc.startsWith(REPLY_SERVICE)
+                        && COMMENT_READ_METHODS.contains(rpc.substring(REPLY_SERVICE.length())),
+                headers -> {
+                    headers.patch(MossIdentity.METADATA,
+                            MossIdentity.METADATA_MOBI_APP, identity.mobiApp,
+                            MossIdentity.METADATA_BUILD, identity.build,
+                            MossIdentity.METADATA_CHANNEL, CHANNEL);
+                    headers.patch(MossIdentity.DEVICE,
+                            MossIdentity.DEVICE_APP_ID, COMMENT_APP_ID,
+                            MossIdentity.DEVICE_BUILD, identity.build,
+                            MossIdentity.DEVICE_MOBI_APP, identity.mobiApp,
+                            MossIdentity.DEVICE_CHANNEL, CHANNEL,
+                            MossIdentity.DEVICE_VERSION_NAME, identity.versionName);
+                    headers.patch(MossIdentity.FAWKES,
+                            MossIdentity.FAWKES_APPKEY, identity.mobiApp);
+                    // Read live: tokens refresh and accounts switch between requests.
+                    Context context = HostApplication.get();
+                    Object account = context == null
+                            ? null : module.invoke(accountInstance, null, context);
+                    String accessKey = account == null
+                            ? null : (String) module.invoke(accountAccessKey, account);
+                    if (accessKey == null || accessKey.isEmpty()) {
+                        return;
                     }
-                    return null;
-                }));
-    }
-
-    private void registerMossGrpcHeaderRewrites(
-            ProtoRewriter metadata, ProtoRewriter device,
-            ProtoRewriter fawkes) throws Throwable {
-        Class<?> headersClass = module.load(classLoader, "io.grpc.n0");
-        Class<?> headerKeyClass = module.load(classLoader, "io.grpc.n0$h");
-        Method headerGet = module.declaredMethod(headersClass, "g", headerKeyClass);
-        Method headerDiscard = module.declaredMethod(headersClass, "e", headerKeyClass);
-        Method headerPut = module.declaredMethod(
-                headersClass, "o", headerKeyClass, Object.class);
-        HeaderAccess access = new HeaderAccess(headerGet, headerDiscard, headerPut);
-
-        List<HeaderRewrite> identityRewrites = new ArrayList<>();
-        identityRewrites.add(new HeaderRewrite("a", "x-bili-metadata-bin", metadata));
-        identityRewrites.add(new HeaderRewrite("c", "x-bili-device-bin", device));
-        registerMossGrpcHeaderRewrite(MossHookHub.PART_IDENTITY, "of1.a", access,
-                identityRewrites.toArray(new HeaderRewrite[0]));
-        registerMossGrpcHeaderRewrite(MossHookHub.PART_FAWKES, "rf1.a", access,
-                new HeaderRewrite("a", "x-bili-fawkes-req-bin", fawkes));
-    }
-
-    private void registerMossGrpcHeaderRewrite(
-            String part, String interceptorClassName,
-            HeaderAccess access, HeaderRewrite... rewrites)
-            throws Throwable {
-        Class<?> interceptorClass = module.load(classLoader, interceptorClassName);
-        for (HeaderRewrite rewrite : rewrites) {
-            rewrite.keyField = module.declaredField(interceptorClass, rewrite.keyFieldName);
-        }
-
-        mossHub.addHeaderPopulateListener(part, (hookPart, interceptor, headers) -> {
-            RequestScope scope = requestScope.get();
-            if (scope == null || scope.kind != ScopeKind.COMMENT_RPC
-                    || !module.isCommentIpLocationEnabled()) {
-                return;
-            }
-            for (HeaderRewrite rewrite : rewrites) {
-                try {
-                    rewriteTransportHeader(headers, interceptor, rewrite, access, scope);
-                } catch (Throwable throwable) {
-                    module.error("IP location transport header rewrite failed: header="
-                            + rewrite.headerName + " source=" + scope.source, throwable);
-                }
-            }
-        });
-    }
-
-    private void rewriteOutgoingHeader(MossTransportHooks.Headers headers,
-            String name, ProtoRewriter rewriter, String source) throws Throwable {
-        byte[] original = headers.binary(name);
-        if (original == null) {
-            return;
-        }
-        ProtoRewriteResult rewritten = rewriter.rewrite(original);
-        if (rewritten.changed) {
-            headers.binary(name, rewritten.bytes);
-            int repairs = transportRepairLogCount.incrementAndGet();
-            if (HookApi.shouldSample(repairs, 10, 100)) {
-                module.warn("IP location outgoing identity repaired: source=" + source
-                        + " header=" + name + " oldIdentity=" + rewritten.originalIdentity
-                        + " newIdentity=" + rewritten.rewrittenIdentity + " repair=" + repairs);
-            }
-        }
-    }
-
-    private void rewriteTransportHeader(
-            Object headers, Object interceptor, HeaderRewrite rewrite,
-            HeaderAccess access, RequestScope scope) throws Throwable {
-        Object key = rewrite.keyField.get(interceptor);
-        if (key == null) {
-            return;
-        }
-        Object current = module.invoke(access.get, headers, key);
-        if (!(current instanceof byte[])) {
-            return;
-        }
-        ProtoRewriteResult rewritten = rewrite.rewriter.rewrite((byte[]) current);
-        boolean repaired = rewritten.changed;
-        if (repaired) {
-            // A factory may have been bypassed, or a later interceptor changed the value.
-            // The mismatch alone does not identify why the earlier rewrite was lost.
-            if (HookApi.shouldSample(transportRepairLogCount.incrementAndGet(), 10, 100)) {
-                module.warn("IP location transport header repaired: header="
-                        + rewrite.headerName + " source=" + scope.source
-                        + " oldIdentity=" + rewritten.originalIdentity
-                        + " newIdentity=" + rewritten.rewrittenIdentity);
-            }
-        } else if (HookApi.shouldSample(transportRewriteLogCount.incrementAndGet(), 10, 200)) {
-            module.debug("IP location transport header already compatible: header="
-                    + rewrite.headerName + " source=" + scope.source
-                    + " identity=" + rewritten.rewrittenIdentity);
-        }
-        if (rewritten.changed) {
-            module.invoke(access.discard, headers, key);
-            module.invoke(access.put, headers, key, rewritten.bytes);
-        }
-    }
-
-    private void installEncodedMossHeaderHooks(
-            Class<?> metadataFactoryClass, ProtoRewriter metadata,
-            ProtoRewriter device, ProtoRewriter fawkes) throws Throwable {
-        Method createEncodedMetadata = module.declaredMethod(metadataFactoryClass, "f");
-        Method createEncodedDevice = module.declaredMethod(metadataFactoryClass, "c");
-        Method createEncodedFawkes = module.declaredMethod(metadataFactoryClass, "b");
-        // The OkHttp interceptors call these short factories (11 code units) directly.
-        Class<?> chainClass = module.load(classLoader, "okhttp3.u$a");
-        module.deoptimizeFeatureMethod(module.declaredMethod(
-                module.load(classLoader, "cg1.a"), "intercept", chainClass));
-        module.deoptimizeFeatureMethod(module.declaredMethod(
-                module.load(classLoader, "dg1.a"), "intercept", chainClass));
-
-        Class<?> codecOwnerClass = module.load(classLoader, "uh1.e");
-        Field codecInstanceField;
-        try {
-            codecInstanceField = module.declaredField(codecOwnerClass, "a");
-        } catch (NoSuchFieldException ignored) {
-            codecInstanceField = module.declaredField(codecOwnerClass, "INSTANCE");
-        }
-        Object codec = codecInstanceField.get(null);
-        if (codec == null) {
-            throw new IllegalStateException("Moss header codec companion is null");
-        }
-        Method decodeHeader = module.declaredMethod(
-                codecInstanceField.getType(), "a", String.class);
-        Method encodeHeader = module.declaredMethod(
-                codecInstanceField.getType(), "b", byte[].class);
-        installEncodedProtoRewriteHook(
-                "IP location Moss OkHttp metadata", createEncodedMetadata,
-                metadata, codec, decodeHeader, encodeHeader);
-        installEncodedProtoRewriteHook(
-                "IP location Moss OkHttp device", createEncodedDevice,
-                device, codec, decodeHeader, encodeHeader);
-        installEncodedProtoRewriteHook(
-                "IP location Moss OkHttp Fawkes", createEncodedFawkes,
-                fawkes, codec, decodeHeader, encodeHeader);
-    }
-
-    private void registerProtoRewriter(
-            String label, MossHookHub.Factory factory, ProtoRewriter rewriter) {
-        // Per-hook counter: a shared one makes a partially bypassed triplet look like a
-        // sampling artifact instead of the bug it is.
-        AtomicInteger logCount = new AtomicInteger();
-        mossHub.addFactoryRewriter(factory, bytes -> {
-            RequestScope scope = requestScope.get();
-            if (scope == null || scope.kind != ScopeKind.COMMENT_RPC
-                    || !module.isCommentIpLocationEnabled()) {
-                return bytes;
-            }
-            try {
-                ProtoRewriteResult rewritten = rewriter.rewrite(bytes);
-                if (HookApi.shouldSample(logCount.incrementAndGet(), 30, 100)) {
-                    module.debug(label
-                            + (rewritten.changed ? " rewritten" : " preserved")
-                            + ": source=" + scope.source
-                            + " oldIdentity=" + rewritten.originalIdentity
-                            + " newIdentity=" + rewritten.rewrittenIdentity
-                            + " bytes=" + rewritten.bytes.length);
-                }
-                return rewritten.bytes;
-            } catch (Throwable throwable) {
-                module.error(label + " rewrite failed; original bytes retained: source="
-                        + scope.source, throwable);
-                return bytes;
-            }
-        });
-    }
-
-    private void installEncodedProtoRewriteHook(
-            String label, Method factory, ProtoRewriter rewriter,
-            Object codec, Method decodeHeader, Method encodeHeader) {
-        AtomicInteger logCount = new AtomicInteger();
-        module.addHook(label, factory, hookChain -> {
-            Object result = hookChain.proceed();
-            RequestScope scope = requestScope.get();
-            if (scope == null || scope.kind != ScopeKind.COMMENT_RPC
-                    || !module.isCommentIpLocationEnabled() || !(result instanceof String)) {
-                return result;
-            }
-            try {
-                Object decoded = module.invoke(decodeHeader, codec, result);
-                if (!(decoded instanceof byte[])) {
-                    throw new IllegalStateException("decode returned " + summarize(decoded));
-                }
-                ProtoRewriteResult rewritten = rewriter.rewrite((byte[]) decoded);
-                if (!rewritten.changed) {
-                    if (HookApi.shouldSample(logCount.incrementAndGet(), 30, 100)) {
-                        module.debug(label + " preserved: source=" + scope.source
-                                + " identity=" + rewritten.rewrittenIdentity);
+                    headers.patch(MossIdentity.METADATA,
+                            MossIdentity.METADATA_ACCESS_KEY, accessKey);
+                    String authorization = headers.ascii("authorization");
+                    if (authorization == null || authorization.isEmpty()
+                            || authorization.startsWith(AUTHORIZATION_PREFIX)) {
+                        headers.ascii("authorization", AUTHORIZATION_PREFIX + accessKey);
                     }
-                    return result;
-                }
-                Object encoded = module.invoke(
-                        encodeHeader, codec, (Object) rewritten.bytes);
-                if (!(encoded instanceof String)) {
-                    throw new IllegalStateException("encode returned " + summarize(encoded));
-                }
-                if (HookApi.shouldSample(logCount.incrementAndGet(), 30, 100)) {
-                    module.debug(label + " rewritten: source=" + scope.source
-                            + " oldIdentity=" + rewritten.originalIdentity
-                            + " newIdentity=" + rewritten.rewrittenIdentity
-                            + " encodedLength=" + ((String) encoded).length());
-                }
-                return encoded;
-            } catch (Throwable throwable) {
-                module.error(label + " rewrite failed; original header retained: source="
-                        + scope.source, throwable);
-                return result;
-            }
-        });
-    }
-
-    private void registerMossGrpcTransportScopes() {
-        MossHookHub.GrpcCallObserver observer = new MossHookHub.GrpcCallObserver() {
-            @Override
-            public boolean matches(String fullMethodName) {
-                return isCommentReadRpc(fullMethodName);
-            }
-
-            @Override
-            public void onCallCreated(String part, String fullMethodName, Object call) {
-                module.ensureFeatureSettings(currentApplication());
-                if (module.isCommentIpLocationEnabled()) {
-                    mossCallScopes.put(call, new RequestScope(
-                            ScopeKind.COMMENT_RPC,
-                            "Moss-gRPC " + fullMethodName + " [" + part + "]"));
-                }
-            }
-
-            @Override
-            public Object claimStart(String part, Object call) {
-                return mossCallScopes.remove(call);
-            }
-
-            @Override
-            public Object aroundStart(String part, Object token, XposedInterface.Chain chain,
-                    Object[] args, MossHookHub.Next next) throws Throwable {
-                RequestScope scope = (RequestScope) token;
-                if (!module.isCommentIpLocationEnabled()) {
-                    return next.proceed(args);
-                }
-                logFinalTransport("grpc", scope.source);
-                return withScope(scope.kind, scope.source, () -> next.proceed(args));
-            }
-        };
-        mossHub.addGrpcCallObserver(MossHookHub.PART_IDENTITY, observer);
-        mossHub.addGrpcCallObserver(MossHookHub.PART_FAWKES, observer);
-    }
-
-    private void registerMossOkHttpScopes() {
-        module.installGroup("OkHttp metadata/device final transport",
-                () -> registerMossOkHttpScope(MossHookHub.PART_IDENTITY));
-        module.installGroup("OkHttp Fawkes final transport",
-                () -> registerMossOkHttpScope(MossHookHub.PART_FAWKES));
-    }
-
-    private void registerMossOkHttpScope(String part) {
-        mossHub.addOkHttpScope(part, new MossHookHub.OkHttpScope() {
-            @Override
-            public boolean matches(String url) {
-                return isCommentReadRpc(url);
-            }
-
-            @Override
-            public Object around(String hookPart, String url, XposedInterface.Chain chain,
-                    Object[] args, MossHookHub.Next next) throws Throwable {
-                module.ensureFeatureSettings(currentApplication());
-                if (!isMasqueradeEnabled(ScopeKind.COMMENT_RPC)) {
-                    return next.proceed(args);
-                }
-                Uri uri = Uri.parse(url);
-                String source = "Moss-OkHttp " + uri.getEncodedPath() + " [" + part + "]";
-                logTargetRequest(ScopeKind.COMMENT_RPC, source);
-                logFinalTransport("downgrade-okhttp", source);
-                return withScope(ScopeKind.COMMENT_RPC, source, () -> next.proceed(args));
-            }
-        });
-    }
-
-    private void installProfileResponseFilter() throws Throwable {
-        Class<?> spaceClass = module.load(classLoader,
-                "com.bilibili.app.authorspace.api.BiliSpace");
-        Class<?> cardClass = module.load(classLoader,
-                "com.bilibili.app.authorspace.api.BiliMemberCard");
-        Class<?> headerTagClass = module.load(classLoader,
-                "com.bilibili.app.authorspace.api.BiliHeaderTag");
-        Class<?> tabClass = module.load(classLoader,
-                "com.bilibili.app.authorspace.api.BiliSpace$Tab");
-        Field card = module.declaredField(spaceClass, "card");
-        Field cardTags = module.declaredField(cardClass, "tags");
-        Field tagType = module.declaredField(headerTagClass, "type");
-        Field tabs = module.declaredField(spaceClass, "tab");
-        Field tabParam = module.declaredField(tabClass, "param");
-
-        Field[] moduleFields = resolveFields(spaceClass, MODULE_FIELDS);
-        Field[] moduleIntFields = resolveFields(spaceClass, MODULE_INT_FIELDS);
-
-        int installed = 0;
-        for (String ownerName : new String[] {
-                "com.bilibili.app.authorspace.ui.SpaceHeaderFragment2",
-                "com.bilibili.app.authorspace.ui.AuthorSpaceActivity"}) {
-            Class<?> owner = module.load(classLoader, ownerName);
-            for (Method candidate : owner.getDeclaredMethods()) {
-                Class<?>[] parameters = candidate.getParameterTypes();
-                if (parameters.length != 1 || parameters[0] != spaceClass) {
-                    continue;
-                }
-                module.addHook("IP location profile response filter", candidate, hookChain -> {
-                    // Filtering happens before proceed(): the host reads these while rendering.
-                    filterProfileResponse(hookChain.getArg(0), card, cardTags, tagType,
-                            tabs, tabParam, moduleFields, moduleIntFields);
-                    return hookChain.proceed();
                 });
-                installed++;
-            }
-        }
-        if (installed == 0) {
-            throw new IllegalStateException("no space class method accepts BiliSpace");
-        }
-        module.info("IP location profile response filter installed: methods=" + installed);
     }
 
-    private Field[] resolveFields(Class<?> owner, String[] names) {
-        List<Field> resolved = new ArrayList<>(names.length);
-        for (String name : names) {
-            try {
-                resolved.add(module.declaredField(owner, name));
-            } catch (NoSuchFieldException missing) {
-                module.warn("IP location profile field absent, skipped: " + name);
-            }
+    /** Takes out the half whose switch is off; every host callback receives this one object. */
+    private void installProfileFilter() throws Throwable {
+        String api = "com.bilibili.app.authorspace.api.";
+        Class<?> spaceClass = module.load(classLoader, api + "BiliSpace");
+        Field card = module.declaredField(spaceClass, "card");
+        Field cardTags = module.declaredField(
+                module.load(classLoader, api + "BiliMemberCard"), "tags");
+        Field tagType = module.declaredField(
+                module.load(classLoader, api + "BiliHeaderTag"), "type");
+        Field tabs = module.declaredField(spaceClass, "tab");
+        Field tabParam = module.declaredField(
+                module.load(classLoader, api + "BiliSpace$Tab"), "param");
+        Field mallType = module.declaredField(spaceClass, "mallType");
+        List<Field> moduleFields = new ArrayList<>();
+        for (String name : MODULE_FIELDS) {
+            moduleFields.add(module.declaredField(spaceClass, name));
         }
-        return resolved.toArray(new Field[0]);
-    }
+        Class<?> envelopeClass = module.load(classLoader, "com.bilibili.okretro.GeneralResponse");
+        Field data = module.declaredField(envelopeClass, "data");
+        Method body = module.declaredMethod(module.load(classLoader, "retrofit2.b0"), "a");
+        // 410 code units: too large to be inlined into rx1.a.execute.
+        Method parseResponse = module.declaredMethod(module.load(classLoader, "rx1.a"), "r",
+                module.load(classLoader, "okhttp3.d0"));
 
-    private void filterProfileResponse(
-            Object space, Field card, Field cardTags, Field tagType, Field tabs, Field tabParam,
-            Field[] moduleFields, Field[] moduleIntFields) {
-        boolean showLocation = module.isProfileIpLocationEnabled();
-        // Both on hides nothing; both off sent the host's own identity and must stay untouched.
-        if (space == null || showLocation == module.isSpaceDomesticModulesEnabled()) {
-            return;
-        }
-        try {
-            if (!showLocation) {
-                removeLocationTag(card.get(space), cardTags, tagType);
-                return;
+        module.addHook("profile response filter", parseResponse, chain -> {
+            Object response = chain.proceed();
+            boolean showLocation = module.isProfileIpLocationEnabled();
+            // Both on hides nothing; both off sent the host's own identity and must stay untouched.
+            if (response == null || showLocation == module.isSpaceDomesticModulesEnabled()) {
+                return response;
             }
-            int cleared = 0;
-            for (Field field : moduleFields) {
-                if (field.get(space) != null) {
+            Object envelope = module.invoke(body, response);
+            Object space = envelopeClass.isInstance(envelope) ? data.get(envelope) : null;
+            if (!spaceClass.isInstance(space)) {
+                return response;
+            }
+            if (showLocation) {
+                for (Field field : moduleFields) {
                     field.set(space, null);
-                    cleared++;
                 }
+                mallType.setInt(space, 0);
+                dropEntries(space, tabs, tabParam, DOMESTIC_TAB_PARAMS);
+            } else {
+                // School and brand tags share this list.
+                dropEntries(card.get(space), cardTags, tagType, Collections.singleton("location"));
             }
-            for (Field field : moduleIntFields) {
-                if (field.getInt(space) != 0) {
-                    field.setInt(space, 0);
-                    cleared++;
-                }
-            }
-            int droppedTabs = filterDomesticTabs(tabs.get(space), tabParam);
-            if ((cleared > 0 || droppedTabs > 0)
-                    && HookApi.shouldSample(profileFilterLogCount.incrementAndGet(), 10, 200)) {
-                module.debug("IP location profile modules removed: fields=" + cleared
-                        + " tabs=" + droppedTabs);
-            }
-        } catch (Throwable throwable) {
-            module.error("IP location profile response filter failed", throwable);
-        }
+            return response;
+        });
     }
 
-    /** Drops only the IP tag: school and brand tags share this list. */
-    private static void removeLocationTag(Object card, Field cardTags, Field tagType)
+    /** Replaces a list field with a copy that lacks the entries whose key is in {@code keys}. */
+    private static void dropEntries(Object owner, Field list, Field key, Set<String> keys)
             throws IllegalAccessException {
-        List<?> tags = card == null ? null : (List<?>) cardTags.get(card);
-        if (tags == null) {
+        List<?> entries = owner == null ? null : (List<?>) list.get(owner);
+        if (entries == null) {
             return;
         }
-        List<Object> kept = new ArrayList<>(tags.size());
-        for (Object tag : tags) {
-            if (tag == null || !"location".equals(tagType.get(tag))) {
-                kept.add(tag);
+        List<Object> kept = new ArrayList<>(entries.size());
+        for (Object entry : entries) {
+            if (entry == null || !keys.contains((String) key.get(entry))) {
+                kept.add(entry);
             }
         }
-        if (kept.size() != tags.size()) {
-            cardTags.set(card, kept);
-        }
+        list.set(owner, kept);
     }
 
-    private int filterDomesticTabs(Object value, Field tabParam) throws Throwable {
-        if (!(value instanceof List)) {
-            return 0;
-        }
-        int dropped = 0;
-        Iterator<?> iterator = ((List<?>) value).iterator();
-        while (iterator.hasNext()) {
-            Object tab = iterator.next();
-            Object param = tab == null ? null : tabParam.get(tab);
-            String name = param == null ? "" : String.valueOf(param);
-            if (observedTabParams.add(name)) {
-                module.info("IP location profile tab observed: param=" + name);
-            }
-            if (DOMESTIC_TAB_PARAMS.contains(name)) {
-                try {
-                    iterator.remove();
-                    dropped++;
-                } catch (UnsupportedOperationException ignored) {
-                    return dropped;
-                }
-            }
-        }
-        return dropped;
+    private static Set<String> setOf(String... values) {
+        return new HashSet<>(Arrays.asList(values));
     }
-
-    private ScopeKind classifyRestRequest(String rawUrl, String verb) {
-        if (!"GET".equalsIgnoreCase(verb)) {
-            return null;
-        }
-        try {
-            Uri uri = Uri.parse(rawUrl);
-            String host = uri.getHost();
-            String path = uri.getEncodedPath();
-            if ("app.bilibili.com".equalsIgnoreCase(host) && PROFILE_PATH.equals(path)) {
-                return ScopeKind.PROFILE_REST;
-            }
-            if ("api.bilibili.com".equalsIgnoreCase(host)
-                    && COMMENT_REST_READ_PATHS.contains(path)) {
-                return ScopeKind.COMMENT_REST;
-            }
-        } catch (Throwable throwable) {
-            module.debug("IP location REST classification skipped: " + throwable);
-        }
-        return null;
-    }
-
-    private static boolean isCommentReadRpc(String value) {
-        if (value == null) {
-            return false;
-        }
-        int serviceIndex = value.indexOf(REPLY_SERVICE);
-        if (serviceIndex < 0) {
-            return false;
-        }
-        int methodStart = serviceIndex + REPLY_SERVICE.length();
-        int methodEnd = methodStart;
-        while (methodEnd < value.length()) {
-            char current = value.charAt(methodEnd);
-            if (current == '?' || current == '#' || current == '/'
-                    || current == '[' || Character.isWhitespace(current)) {
-                break;
-            }
-            methodEnd++;
-        }
-        return COMMENT_RPC_READ_METHODS.contains(value.substring(methodStart, methodEnd));
-    }
-
-    private static String rewriteRestUserAgent(String original, ScopeKind kind) {
-        boolean profile = kind == ScopeKind.PROFILE_REST;
-        return original
-                .replace("BiliDroid/3.20.4", "BiliDroid/"
-                        + (profile ? PROFILE_VERSION_NAME : COMMENT_VERSION_NAME))
-                .replace("mobi_app/android_i", "mobi_app/"
-                        + (profile ? PROFILE_MOBI_APP : COMMENT_MOBI_APP))
-                .replace("build/8230800", "build/" + (profile ? PROFILE_BUILD : COMMENT_BUILD))
-                .replace("innerVer/8230800",
-                        "innerVer/" + (profile ? PROFILE_BUILD : COMMENT_BUILD))
-                .replace("channel/biliintl", "channel/"
-                        + (profile ? PROFILE_CHANNEL : COMMENT_CHANNEL));
-    }
-
-    private Object withScope(
-            ScopeKind kind, String source, ThrowingSupplier action) throws Throwable {
-        return HookApi.withScope(requestScope, new RequestScope(kind, source), action);
-    }
-
-    private String currentCommentSource() {
-        RequestScope scope = requestScope.get();
-        if (scope == null || scope.kind != ScopeKind.COMMENT_RPC
-                || !module.isCommentIpLocationEnabled()) {
-            return null;
-        }
-        return scope.source;
-    }
-
-    private static ProtoRewriter composeRewriters(
-            ProtoRewriter first, ProtoRewriter second) {
-        return source -> {
-            ProtoRewriteResult firstResult = first.rewrite(source);
-            ProtoRewriteResult secondResult = second.rewrite(firstResult.bytes);
-            return new ProtoRewriteResult(
-                    secondResult.bytes,
-                    firstResult.originalIdentity + "/" + secondResult.originalIdentity,
-                    firstResult.rewrittenIdentity + "/" + secondResult.rewrittenIdentity,
-                    firstResult.changed || secondResult.changed);
-        };
-    }
-
-    private void logTargetRequest(ScopeKind kind, String source) {
-        int sequence = requestLogCount.incrementAndGet();
-        if (HookApi.shouldSample(sequence, 30, 100)) {
-            String identity = kind == ScopeKind.PROFILE_REST
-                    ? profileIdentity() : commentIdentity(false);
-            module.info("IP location compatible identity enabled: source=" + source
-                    + " identity=" + identity
-                    + " appkey=" + appkeyPolicy(kind)
-                    + " sample=" + sequence);
-        }
-    }
-
-    private static String appkeyPolicy(ScopeKind kind) {
-        return kind == ScopeKind.COMMENT_RPC
-                ? "comment-read=" + COMMENT_MOBI_APP
-                + ";other=host-preserved" : APPKEY_POLICY;
-    }
-
-    private void logFinalTransport(String transport, String source) {
-        int sequence = transportLogCount.incrementAndGet();
-        if (HookApi.shouldSample(sequence, 40, 100)) {
-            module.info("IP location final Moss transport: transport=" + transport
-                    + " source=" + source + " sample=" + sequence);
-        }
-    }
-
-    private Context currentApplication() {
-        return HostApplication.get();
-    }
-
-    private static String summarize(Object value) {
-        if (value == null) {
-            return "null";
-        }
-        return value.getClass().getName() + "(" + value + ")";
-    }
-
-    private static Set<String> immutableSet(String... values) {
-        return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(values)));
-    }
-
-    private static String profileIdentity() {
-        return PROFILE_MOBI_APP + "/" + PROFILE_BUILD + "/" + PROFILE_CHANNEL
-                + "/appId=" + PROFILE_APP_ID + "/version=" + PROFILE_VERSION_NAME;
-    }
-
-    private static String commentIdentity(boolean includeDeviceDetails) {
-        String identity = COMMENT_MOBI_APP + "/" + COMMENT_BUILD + "/" + COMMENT_CHANNEL;
-        if (includeDeviceDetails) {
-            identity += "/appId=" + COMMENT_APP_ID + "/version=" + COMMENT_VERSION_NAME;
-        }
-        return identity;
-    }
-
-
-    private enum ScopeKind {
-        PROFILE_REST("profile-rest"),
-        COMMENT_REST("comment-rest"),
-        COMMENT_RPC("comment-rpc");
-
-        private final String logName;
-
-        ScopeKind(String logName) {
-            this.logName = logName;
-        }
-
-        private boolean isRest() {
-            return this == PROFILE_REST || this == COMMENT_REST;
-        }
-    }
-
-    private static final class RequestScope {
-        private final ScopeKind kind;
-        private final String source;
-
-        private RequestScope(ScopeKind kind, String source) {
-            this.kind = kind;
-            this.source = source;
-        }
-    }
-
-    /** Resolved {@code io.grpc.Metadata} accessors used to patch assembled gRPC headers. */
-    private static final class HeaderAccess {
-        private final Method get;
-        private final Method discard;
-        private final Method put;
-
-        private HeaderAccess(Method get, Method discard, Method put) {
-            this.get = get;
-            this.discard = discard;
-            this.put = put;
-        }
-    }
-
-    /** Binds one interceptor header key field to the rewriter that owns its payload. */
-    private static final class HeaderRewrite {
-        private final String keyFieldName;
-        private final String headerName;
-        private final ProtoRewriter rewriter;
-        private Field keyField;
-
-        private HeaderRewrite(String keyFieldName, String headerName, ProtoRewriter rewriter) {
-            this.keyFieldName = keyFieldName;
-            this.headerName = headerName;
-            this.rewriter = rewriter;
-        }
-    }
-
-    private static final class ProtoIdentityRewriter implements ProtoRewriter {
-        private final HookApi module;
-        private final boolean includesDeviceDetails;
-        private final Method parseFrom;
-        private final Method getMobiApp;
-        private final Method getBuild;
-        private final Method getChannel;
-        private final Method getAppId;
-        private final Method getVersionName;
-        private final Method toBuilder;
-        private final Method setMobiApp;
-        private final Method setBuild;
-        private final Method setChannel;
-        private final Method setAppId;
-        private final Method setVersionName;
-        private final Method build;
-        private final Method toByteArray;
-
-        private ProtoIdentityRewriter(
-                HookApi module, ClassLoader classLoader, String messageClassName,
-                boolean includesDeviceDetails)
-                throws Throwable {
-            this.module = module;
-            this.includesDeviceDetails = includesDeviceDetails;
-            Class<?> messageClass = module.load(classLoader, messageClassName);
-            Class<?> builderClass = module.load(classLoader, messageClassName + "$b");
-            parseFrom = module.publicMethod(messageClass, "parseFrom", byte[].class);
-            getMobiApp = module.publicMethod(messageClass, "getMobiApp");
-            getBuild = module.publicMethod(messageClass, "getBuild");
-            getChannel = module.publicMethod(messageClass, "getChannel");
-            getAppId = includesDeviceDetails
-                    ? module.publicMethod(messageClass, "getAppId") : null;
-            getVersionName = includesDeviceDetails
-                    ? module.publicMethod(messageClass, "getVersionName") : null;
-            toBuilder = module.publicMethod(messageClass, "toBuilder");
-            setMobiApp = module.publicMethod(builderClass, "setMobiApp", String.class);
-            setBuild = module.publicMethod(builderClass, "setBuild", int.class);
-            setChannel = module.publicMethod(builderClass, "setChannel", String.class);
-            setAppId = includesDeviceDetails
-                    ? module.publicMethod(builderClass, "setAppId", int.class) : null;
-            setVersionName = includesDeviceDetails
-                    ? module.publicMethod(builderClass, "setVersionName", String.class) : null;
-            build = module.publicMethod(builderClass, "build");
-            toByteArray = module.publicMethod(messageClass, "toByteArray");
-        }
-
-        @Override
-        public ProtoRewriteResult rewrite(byte[] source) throws Throwable {
-            Object message = module.invoke(parseFrom, null, (Object) source);
-            String originalMobiApp = String.valueOf(module.invoke(getMobiApp, message));
-            int originalBuild = ((Number) module.invoke(getBuild, message)).intValue();
-            String originalChannel = String.valueOf(module.invoke(getChannel, message));
-            int originalAppId = includesDeviceDetails
-                    ? ((Number) module.invoke(getAppId, message)).intValue() : 0;
-            String originalVersionName = includesDeviceDetails
-                    ? String.valueOf(module.invoke(getVersionName, message)) : null;
-            String originalIdentity = originalMobiApp + "/" + originalBuild
-                    + "/" + originalChannel;
-            if (includesDeviceDetails) {
-                originalIdentity += "/appId=" + originalAppId
-                        + "/version=" + originalVersionName;
-            }
-
-            Object builder = module.invoke(toBuilder, message);
-            module.invoke(setMobiApp, builder, COMMENT_MOBI_APP);
-            module.invoke(setBuild, builder, COMMENT_BUILD);
-            module.invoke(setChannel, builder, COMMENT_CHANNEL);
-            if (includesDeviceDetails) {
-                module.invoke(setAppId, builder, COMMENT_APP_ID);
-                module.invoke(setVersionName, builder, COMMENT_VERSION_NAME);
-            }
-            Object rewrittenMessage = module.invoke(build, builder);
-            Object rewrittenBytes = module.invoke(toByteArray, rewrittenMessage);
-            if (!(rewrittenBytes instanceof byte[])) {
-                throw new IllegalStateException("toByteArray returned "
-                        + summarize(rewrittenBytes));
-            }
-            return new ProtoRewriteResult(
-                    (byte[]) rewrittenBytes, originalIdentity,
-                    commentIdentity(includesDeviceDetails));
-        }
-    }
-
-    private final class ProtoFawkesCommentReadRewriter implements ProtoRewriter {
-        private final HookApi module;
-        private final Method parseFrom;
-        private final Method getAppkey;
-        private final Method toBuilder;
-        private final Method setAppkey;
-        private final Method build;
-        private final Method toByteArray;
-
-        private ProtoFawkesCommentReadRewriter(
-                HookApi module, ClassLoader classLoader, String messageClassName)
-                throws Throwable {
-            this.module = module;
-            Class<?> messageClass = module.load(classLoader, messageClassName);
-            Class<?> builderClass = module.load(classLoader, messageClassName + "$b");
-            parseFrom = module.publicMethod(messageClass, "parseFrom", byte[].class);
-            getAppkey = module.publicMethod(messageClass, "getAppkey");
-            toBuilder = module.publicMethod(messageClass, "toBuilder");
-            setAppkey = module.publicMethod(builderClass, "setAppkey", String.class);
-            build = module.publicMethod(builderClass, "build");
-            toByteArray = module.publicMethod(messageClass, "toByteArray");
-        }
-
-        @Override
-        public ProtoRewriteResult rewrite(byte[] source) throws Throwable {
-            RequestScope scope = requestScope.get();
-            if (scope == null || !isCommentReadSource(scope.source)) {
-                return new ProtoRewriteResult(
-                        source, "appkey=<host-preserved>",
-                        "appkey=<host-preserved>", false);
-            }
-            Object message = module.invoke(parseFrom, null, (Object) source);
-            String originalAppkey = String.valueOf(module.invoke(getAppkey, message));
-            if (COMMENT_MOBI_APP.equals(originalAppkey)) {
-                return new ProtoRewriteResult(
-                        source, "appkey=" + originalAppkey, "appkey=" + COMMENT_MOBI_APP, false);
-            }
-            Object builder = module.invoke(toBuilder, message);
-            module.invoke(setAppkey, builder, COMMENT_MOBI_APP);
-            Object rewrittenMessage = module.invoke(build, builder);
-            Object rewrittenBytes = module.invoke(toByteArray, rewrittenMessage);
-            if (!(rewrittenBytes instanceof byte[])) {
-                throw new IllegalStateException("toByteArray returned "
-                        + summarize(rewrittenBytes));
-            }
-            return new ProtoRewriteResult(
-                    (byte[]) rewrittenBytes,
-                    "appkey=" + originalAppkey,
-                    "appkey=" + COMMENT_MOBI_APP);
-        }
-    }
-
-    private static boolean isCommentReadSource(String source) {
-        return isCommentReadRpc(source);
-    }
-
-    private static final class ProtoRewriteResult {
-        private final byte[] bytes;
-        private final String originalIdentity;
-        private final String rewrittenIdentity;
-        private final boolean changed;
-
-        private ProtoRewriteResult(
-                byte[] bytes, String originalIdentity, String rewrittenIdentity) {
-            this(bytes, originalIdentity, rewrittenIdentity,
-                    !originalIdentity.equals(rewrittenIdentity));
-        }
-
-        private ProtoRewriteResult(
-                byte[] bytes, String originalIdentity, String rewrittenIdentity,
-                boolean changed) {
-            this.bytes = bytes;
-            this.originalIdentity = originalIdentity;
-            this.rewrittenIdentity = rewrittenIdentity;
-            this.changed = changed;
-        }
-    }
-
-    @FunctionalInterface
-    private interface ProtoRewriter {
-        ProtoRewriteResult rewrite(byte[] source) throws Throwable;
-    }
-
 }

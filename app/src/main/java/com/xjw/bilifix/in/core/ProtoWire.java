@@ -67,6 +67,45 @@ public final class ProtoWire {
         output.write((int) remaining);
     }
 
+    /**
+     * Copies {@code message} with some scalar fields replaced, or added when it lacks them.
+     * Takes pairs of field number and value, a String or an Integer.
+     */
+    public static byte[] withFields(byte[] message, Object... fieldsAndValues) {
+        Reader reader = new Reader(message);
+        ByteArrayOutputStream output = new ByteArrayOutputStream(message.length + 32);
+        boolean[] written = new boolean[fieldsAndValues.length];
+        while (reader.hasRemaining()) {
+            int start = reader.position;
+            int tag = reader.readTag();
+            reader.skipField(tag & 7);
+            int index = 0;
+            while (index < fieldsAndValues.length && !fieldsAndValues[index].equals(tag >>> 3)) {
+                index += 2;
+            }
+            if (index >= fieldsAndValues.length) {
+                output.write(message, start, reader.position - start);
+            } else if (!written[index]) {
+                written[index] = true;
+                writeField(output, tag >>> 3, fieldsAndValues[index + 1]);
+            }
+        }
+        for (int index = 0; index < fieldsAndValues.length; index += 2) {
+            if (!written[index]) {
+                writeField(output, (Integer) fieldsAndValues[index], fieldsAndValues[index + 1]);
+            }
+        }
+        return output.toByteArray();
+    }
+
+    private static void writeField(ByteArrayOutputStream output, int field, Object value) {
+        if (value instanceof String) {
+            writeStringField(output, field, (String) value);
+        } else {
+            writeVarintField(output, field, (Integer) value);
+        }
+    }
+
     public static final class Reader {
         private final byte[] bytes;
         private int position;

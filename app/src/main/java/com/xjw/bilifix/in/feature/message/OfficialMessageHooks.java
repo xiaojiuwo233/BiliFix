@@ -2,10 +2,14 @@ package com.xjw.bilifix.in.feature.message;
 
 import com.xjw.bilifix.in.core.HookApi;
 import com.xjw.bilifix.in.core.MossHookHub;
+import com.xjw.bilifix.in.core.MossIdentity;
 import com.xjw.bilifix.in.core.ProtoWire;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.api.XposedInterface;
@@ -15,7 +19,9 @@ public final class OfficialMessageHooks {
     private static final String SESSIONS = "bilibili.app.im.v1.im/";
     private static final String GATEWAY = "bilibili.im.gateway.interface.v1.ImGatewayApi/";
     private static final String LEGACY = "bilibili.im.interface.v1.ImInterface/";
-    private static final String DEVICE_HEADER = "x-bili-device-bin";
+    private static final Set<String> SESSION_LISTS = new HashSet<>(Arrays.asList(
+            SESSIONS + "SessionMain", SESSIONS + "SessionListUpdate",
+            GATEWAY + "GetSessions", GATEWAY + "NewSessions"));
 
     private final HookApi module;
     private final ClassLoader classLoader;
@@ -27,46 +33,13 @@ public final class OfficialMessageHooks {
         this.mossHub = mossHub;
     }
 
-    public void install() throws Throwable {
-        Class<?> device = module.load(classLoader, "com.bapis.bilibili.metadata.device.Device");
-        Class<?> builder = module.load(classLoader, "com.bapis.bilibili.metadata.device.Device$b");
-        Method parse = module.publicMethod(device, "parseFrom", byte[].class);
-        Method toBuilder = module.publicMethod(device, "toBuilder");
-        Method setMobiApp = module.publicMethod(builder, "setMobiApp", String.class);
-        Method build = module.publicMethod(builder, "build");
-        Method toBytes = module.publicMethod(device, "toByteArray");
-
+    public void install() {
         // Keep the white client's build for the private-chat schema. Detail RPCs reject
         // the domestic device identity, but accept the talker IDs returned by this list.
         mossHub.addOutgoingHeaderRewriter(module::isOfficialMessageFixEnabled,
-                OfficialMessageHooks::isSessionList, (source, headers) -> {
-                    byte[] bytes = headers.binary(DEVICE_HEADER);
-                    if (bytes == null) {
-                        return;
-                    }
-                    Object original = module.invoke(parse, null, bytes);
-                    Object copy = module.invoke(toBuilder, original);
-                    module.invoke(setMobiApp, copy, "android");
-                    Object updated = module.invoke(build, copy);
-                    headers.binary(DEVICE_HEADER, (byte[]) module.invoke(toBytes, updated));
-                    if (module.isVerboseLoggingEnabled()) {
-                        module.debug("Official message list: " + source + " mobi_app=android");
-                    }
-                });
+                SESSION_LISTS::contains, headers -> headers.patch(
+                        MossIdentity.DEVICE, MossIdentity.DEVICE_MOBI_APP, "android"));
         module.installGroup("legacy IM session lists", this::installLegacyLists);
-    }
-
-    private static boolean isSessionList(String value) {
-        if (!value.contains(".im.")) {
-            return false;
-        }
-        int scheme = value.indexOf("://");
-        String rpc = scheme < 0 ? value : value.substring(value.indexOf('/', scheme + 3) + 1);
-        return switch (rpc) {
-            case SESSIONS + "SessionMain", SESSIONS + "SessionListUpdate",
-                    GATEWAY + "GetSessions", GATEWAY + "NewSessions" -> true;
-            default -> false;
-        };
     }
 
     // The old list UI can still select ImInterface instead of ImGatewayApi. Both return

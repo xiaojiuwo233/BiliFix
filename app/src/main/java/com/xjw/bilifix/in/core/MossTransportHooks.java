@@ -13,27 +13,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
-import io.github.libxposed.api.XposedInterface;
-
-/** Repairs assembled headers on both transports used by international 3.20.4. */
+/** Rewrites Moss request headers right before sending, on both transports of the host. */
 public final class MossTransportHooks {
     public interface Headers {
         byte[] binary(String name) throws Throwable;
         String ascii(String name) throws Throwable;
         void binary(String name, byte[] value) throws Throwable;
         void ascii(String name, String value) throws Throwable;
+
+        /** Replaces fields of a protobuf header, given as pairs of field number and value. */
+        default void patch(String name, Object... fieldsAndValues) throws Throwable {
+            byte[] original = binary(name);
+            if (original != null) {
+                binary(name, ProtoWire.withFields(original, fieldsAndValues));
+            }
+        }
     }
 
     @FunctionalInterface
     public interface Rewriter {
-        void rewrite(String source, Headers headers) throws Throwable;
+        void rewrite(Headers headers) throws Throwable;
     }
-
-    private final HookApi module;
-    private final ClassLoader loader;
-    private final List<Scope> scopes = new CopyOnWriteArrayList<>();
-    private final AtomicInteger grpcFailures = new AtomicInteger();
-    private final AtomicInteger okHttpFailures = new AtomicInteger();
 
     private static final class Scope {
         final BooleanSupplier enabled;
@@ -45,7 +45,16 @@ public final class MossTransportHooks {
             this.matches = matches;
             this.rewriter = rewriter;
         }
+
+        boolean wants(String rpc) {
+            return enabled.getAsBoolean() && matches.test(rpc);
+        }
     }
+
+    private final HookApi module;
+    private final ClassLoader loader;
+    private final List<Scope> scopes = new CopyOnWriteArrayList<>();
+    private final AtomicInteger failures = new AtomicInteger();
 
     MossTransportHooks(HookApi module, ClassLoader loader) {
         this.module = module;
@@ -56,126 +65,141 @@ public final class MossTransportHooks {
         scopes.add(new Scope(enabled, matches, rewriter));
     }
 
+    boolean isEmpty() {
+        return scopes.isEmpty();
+    }
+
+    /** Every header interceptor wraps this call, so it starts with the finished headers. */
     void installGrpc() throws Throwable {
         Class<?> call = module.load(loader, "io.grpc.internal.m");
         Class<?> descriptor = module.load(loader, "io.grpc.MethodDescriptor");
-        Class<?> listener = module.load(loader, "io.grpc.e$a");
-        Class<?> headers = module.load(loader, "io.grpc.n0");
         Field methodField = module.declaredField(call, "a");
-        if (methodField.getType() != descriptor) {
-            throw new NoSuchFieldException("ClientCallImpl.a is not MethodDescriptor");
-        }
         Method methodName = module.declaredMethod(descriptor, "c");
-        Method start = module.declaredMethod(call, "e", listener, headers);
+        Method start = module.declaredMethod(call, "e", module.load(loader, "io.grpc.e$a"),
+                module.load(loader, "io.grpc.n0"));
         GrpcAccess access = new GrpcAccess(module, loader);
         module.addHook("Moss gRPC outgoing headers", start, chain -> {
-            String name = null;
-            for (Scope scope : scopes) {
-                try {
-                    if (!scope.enabled.getAsBoolean()) {
-                        continue;
-                    }
-                    if (name == null) {
-                        name = (String) module.invoke(
-                                methodName, methodField.get(chain.getThisObject()));
-                    }
-                    if (scope.matches.test(name)) {
-                        scope.rewriter.rewrite("grpc-send " + name,
-                                access.view(chain.getArg(1)));
-                    }
-                } catch (Throwable error) {
-                    if (HookApi.shouldSample(grpcFailures.incrementAndGet(), 3, 50)) {
-                        module.error("Moss gRPC outgoing header rewrite failed", error);
-                    }
+            try {
+                if (isAnyEnabled()) {
+                    String rpc = (String) module.invoke(
+                            methodName, methodField.get(chain.getThisObject()));
+                    rewrite("gRPC", rpc, access.view(chain.getArg(1)));
                 }
+            } catch (Throwable error) {
+                logFailure(error);
             }
-            // Do not catch a transport error and call proceed a second time.
             return chain.proceed();
         });
     }
 
-    // OkHttpClientPool adds cg1.a (identity) followed by dg1.a (Fawkes).
-    // Intercept dg1's chain.proceed(request), after BOTH sets of headers exist.
-    void registerOkHttp(MossHookHub hub) throws Throwable {
+    /**
+     * The host adds its identity interceptor and then dg1.a (Fawkes), so both sets of headers
+     * exist in the request dg1.a passes on.
+     */
+    void installOkHttp() throws Throwable {
         Class<?> chainType = module.load(loader, "okhttp3.u$a");
         Class<?> requestType = module.load(loader, "okhttp3.a0");
-        Method proceed = module.declaredMethod(chainType, "a", requestType);
+        Method intercept = module.declaredMethod(
+                module.load(loader, "dg1.a"), "intercept", chainType);
+        Method getRequest = module.declaredMethod(chainType, "request");
+        Method passOn = module.declaredMethod(chainType, "a", requestType);
+        Method getUrl = module.declaredMethod(requestType, "l");
         OkHttpAccess access = new OkHttpAccess(module, loader);
-        hub.addOkHttpScope(MossHookHub.PART_FAWKES, new MossHookHub.OkHttpScope() {
-            @Override
-            public boolean matches(String url) {
-                for (Scope scope : scopes) {
-                    if (scope.enabled.getAsBoolean() && scope.matches.test(url)) {
-                        return true;
+        module.addHook("Moss OkHttp outgoing headers", intercept, chain -> {
+            Object[] args = chain.getArgs().toArray();
+            Object original = args[0];
+            try {
+                if (isAnyEnabled()) {
+                    Object url = module.invoke(getUrl, module.invoke(getRequest, original));
+                    String rpc = URI.create(String.valueOf(url)).getRawPath().substring(1);
+                    if (isWanted(rpc)) {
+                        args[0] = Proxy.newProxyInstance(loader, new Class<?>[]{chainType},
+                                (proxy, method, callArgs) -> {
+                                    if (method.equals(passOn)) {
+                                        callArgs[0] = rewriteRequest(access, rpc, callArgs[0]);
+                                    }
+                                    return module.invoke(method, original,
+                                            callArgs == null ? new Object[0] : callArgs);
+                                });
                     }
                 }
-                return false;
+            } catch (Throwable error) {
+                logFailure(error);
             }
-
-            @Override
-            public Object around(String part, String address, XposedInterface.Chain chain,
-                    Object[] args, MossHookHub.Next next) throws Throwable {
-                Object original = args != null && args.length > 0 ? args[0] : chain.getArg(0);
-                Object proxy;
-                try {
-                    String source = "okhttp-send " + URI.create(address).getRawPath();
-                    proxy = Proxy.newProxyInstance(loader, new Class<?>[]{chainType},
-                            (receiver, method, callArgs) -> {
-                                if (method.equals(proceed)) {
-                                    callArgs[0] = rewriteOkHttp(access, address, source, callArgs[0]);
-                                }
-                                return module.invoke(method, original,
-                                        callArgs == null ? new Object[0] : callArgs);
-                            });
-                } catch (Throwable error) {
-                    logOkHttpFailure(error);
-                    return next.proceed(args);
-                }
-                return next.proceed(new Object[]{proxy});
-            }
+            return chain.proceed(args);
         });
     }
 
-    private Object rewriteOkHttp(OkHttpAccess access, String address, String source, Object request) {
-        for (Scope scope : scopes) {
-            try {
-                if (scope.enabled.getAsBoolean() && scope.matches.test(address)) {
-                    OkHttpAccess.View view = access.view(request);
-                    scope.rewriter.rewrite(source, view);
-                    request = view.request();
-                }
-            } catch (Throwable error) {
-                logOkHttpFailure(error);
-            }
+    private Object rewriteRequest(OkHttpAccess access, String rpc, Object request) {
+        try {
+            OkHttpAccess.View view = access.view(request);
+            rewrite("OkHttp", rpc, view);
+            return view.request();
+        } catch (Throwable error) {
+            logFailure(error);
+            return request;
         }
-        return request;
     }
 
-    private void logOkHttpFailure(Throwable error) {
-        if (HookApi.shouldSample(okHttpFailures.incrementAndGet(), 3, 50)) {
-            module.error("Moss OkHttp outgoing header rewrite failed", error);
+    private boolean isAnyEnabled() {
+        for (Scope scope : scopes) {
+            if (scope.enabled.getAsBoolean()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isWanted(String rpc) {
+        for (Scope scope : scopes) {
+            if (scope.wants(rpc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void rewrite(String transport, String rpc, Headers headers) {
+        for (Scope scope : scopes) {
+            if (!scope.wants(rpc)) {
+                continue;
+            }
+            try {
+                scope.rewriter.rewrite(headers);
+                if (module.isVerboseLoggingEnabled()) {
+                    module.debug("Moss identity changed: " + transport + ' ' + rpc);
+                }
+            } catch (Throwable error) {
+                logFailure(error);
+            }
+        }
+    }
+
+    private void logFailure(Throwable error) {
+        if (HookApi.shouldSample(failures.incrementAndGet(), 3, 50)) {
+            module.error("Moss outgoing header rewrite failed", error);
         }
     }
 
     private static final class GrpcAccess {
         private final HookApi module;
         private final Method get, discard, put, binaryKey, asciiKey;
-        private final Object binaryMarshaller, asciiMarshaller;
+        private final Field binaryMarshaller, asciiMarshaller;
         private final Map<String, Object> keys = new HashMap<>();
 
         GrpcAccess(HookApi module, ClassLoader loader) throws Throwable {
             this.module = module;
             Class<?> headers = module.load(loader, "io.grpc.n0");
             Class<?> key = module.load(loader, "io.grpc.n0$h");
-            Class<?> binary = module.load(loader, "io.grpc.n0$f");
-            Class<?> ascii = module.load(loader, "io.grpc.n0$d");
             get = module.declaredMethod(headers, "g", key);
             discard = module.declaredMethod(headers, "e", key);
             put = module.declaredMethod(headers, "o", key, Object.class);
-            binaryKey = module.declaredMethod(key, "f", String.class, binary);
-            asciiKey = module.declaredMethod(key, "e", String.class, ascii);
-            binaryMarshaller = module.declaredField(headers, "c").get(null);
-            asciiMarshaller = module.declaredField(headers, "d").get(null);
+            binaryKey = module.declaredMethod(
+                    key, "f", String.class, module.load(loader, "io.grpc.n0$f"));
+            asciiKey = module.declaredMethod(
+                    key, "e", String.class, module.load(loader, "io.grpc.n0$d"));
+            binaryMarshaller = module.declaredField(headers, "c");
+            asciiMarshaller = module.declaredField(headers, "d");
         }
 
         private synchronized Object key(String name) throws Throwable {
@@ -183,7 +207,7 @@ public final class MossTransportHooks {
             if (key == null) {
                 boolean binary = name.endsWith("-bin");
                 key = module.invoke(binary ? binaryKey : asciiKey, null,
-                        name, binary ? binaryMarshaller : asciiMarshaller);
+                        name, (binary ? binaryMarshaller : asciiMarshaller).get(null));
                 keys.put(name, key);
             }
             return key;
@@ -230,12 +254,19 @@ public final class MossTransportHooks {
 
         final class View implements Headers {
             private final Object original;
-            private Object builder;
+            private final Map<String, String> changes = new HashMap<>();
 
             View(Object original) { this.original = original; }
 
             Object request() throws Throwable {
-                return builder == null ? original : module.invoke(build, builder);
+                if (changes.isEmpty()) {
+                    return original;
+                }
+                Object builder = module.invoke(toBuilder, original);
+                for (Map.Entry<String, String> change : changes.entrySet()) {
+                    module.invoke(set, builder, change.getKey(), change.getValue());
+                }
+                return module.invoke(build, builder);
             }
 
             public byte[] binary(String name) throws Throwable {
@@ -243,16 +274,14 @@ public final class MossTransportHooks {
                 return value == null ? null : Base64.getDecoder().decode(value);
             }
             public String ascii(String name) throws Throwable {
-                return (String) module.invoke(get, request(), name);
+                String changed = changes.get(name);
+                return changed != null ? changed : (String) module.invoke(get, original, name);
             }
-            public void binary(String name, byte[] value) throws Throwable {
+            public void binary(String name, byte[] value) {
                 ascii(name, Base64.getEncoder().withoutPadding().encodeToString(value));
             }
-            public void ascii(String name, String value) throws Throwable {
-                if (builder == null) {
-                    builder = module.invoke(toBuilder, original);
-                }
-                module.invoke(set, builder, name, value);
+            public void ascii(String name, String value) {
+                changes.put(name, value);
             }
         }
     }
