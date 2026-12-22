@@ -43,12 +43,15 @@ public enum Setting {
     DOMESTIC_FEED("bilifix_domestic_feed_enabled", Group.ENHANCE,
             "使用国内版推荐", "尝试从国内版拉取首页推荐，意义不明"),
     VERBOSE_LOGGING("bilifix_verbose_logging_enabled", Group.DEBUG,
-            "详细日志", "输出调试日志，会影响性能，反馈问题时务必开启，重启应用后生效");
+            "详细日志", "输出调试日志，会影响性能，反馈问题时务必开启，重启应用后生效"),
+    STARTUP_UPDATE_CHECK("bilifix_startup_update_check_enabled", Group.ABOUT,
+            "启动时检查更新", "更快的获取模块更新信息，体验新增功能与修复，默认关闭");
 
     public enum Group {
         REPAIR("修复"),
         ENHANCE("增强"),
-        DEBUG("调试");
+        DEBUG("调试"),
+        ABOUT("关于");
 
         public final String title;
 

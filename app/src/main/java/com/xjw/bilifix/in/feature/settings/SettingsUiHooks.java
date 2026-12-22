@@ -39,6 +39,7 @@ final class SettingsUiHooks {
     private final UpdateChecker updateChecker;
     // Main thread only: a second tap while the first check runs would open a second dialog.
     private boolean updateClickPending;
+    private boolean checkedOnStart;
 
     SettingsUiHooks(HookApi module, SettingsManager settings) {
         this.module = module;
@@ -96,11 +97,35 @@ final class SettingsUiHooks {
                 });
     }
 
+    /** Checks once per process, when the main page opens, and speaks up only for a new version. */
+    void installStartupUpdateCheck(ClassLoader classLoader) throws ReflectiveOperationException {
+        Method onCreate = module.declaredMethod(
+                module.load(classLoader, "tv.danmaku.bili.MainActivityV2"),
+                "onCreate", Bundle.class);
+        module.addHook("MainActivityV2.onCreate update check", onCreate, chain -> {
+            Object result = chain.proceed();
+            if (!checkedOnStart && module.isOn(Setting.STARTUP_UPDATE_CHECK)) {
+                checkedOnStart = true;
+                WeakReference<Activity> main =
+                        new WeakReference<>((Activity) chain.getThisObject());
+                updateChecker.check(true, (latest, failure) -> {
+                    if (failure == null && latest.isNewer()) {
+                        showUpdate(main.get(), "BiliFix 有新版本 " + latest.versionName, latest);
+                    }
+                });
+            }
+            return result;
+        });
+    }
+
     private void buildPage(PreferenceWidgets widgets) throws Throwable {
         Activity activity = widgets.activity;
         Object page = widgets.newPage();
         for (Setting.Group group : Setting.Group.values()) {
             Object category = widgets.addCategory(page, group.title);
+            if (group == Setting.Group.ABOUT) {
+                addAbout(widgets, category);
+            }
             for (Setting setting : Setting.values()) {
                 if (setting.group == group) {
                     widgets.addSwitch(category, setting.title, setting.summary,
@@ -109,14 +134,17 @@ final class SettingsUiHooks {
                 }
             }
         }
-        Object about = widgets.addCategory(page, "关于");
-        widgets.addEntry(about, "BiliFix " + BuildConfig.VERSION_NAME, "作者：xiaojiuwo233",
-                row -> open(activity, PROJECT_URL, "无法打开项目主页"));
-        Object update = widgets.addEntry(about, "检查更新", UPDATE_SUMMARY,
-                row -> checkUpdate(activity, row));
-        remindUpdate(activity, update);
         module.info("BiliFix settings page created: version=" + BuildConfig.VERSION_NAME
                 + " on=" + settings.switchesOn());
+    }
+
+    private void addAbout(PreferenceWidgets widgets, Object category) throws Throwable {
+        Activity activity = widgets.activity;
+        widgets.addEntry(category, "BiliFix " + BuildConfig.VERSION_NAME, "作者：xiaojiuwo233",
+                row -> open(activity, PROJECT_URL, "无法打开项目主页"));
+        Object update = widgets.addEntry(category, "检查更新", UPDATE_SUMMARY,
+                row -> checkUpdate(activity, row));
+        remindUpdate(activity, update);
     }
 
     private boolean onSwitch(Context context, Object row, Setting setting, boolean on) {
@@ -193,7 +221,7 @@ final class SettingsUiHooks {
             } else if (!latest.isNewer()) {
                 Toast.makeText(application, "已是最新版本", Toast.LENGTH_SHORT).show();
             } else {
-                showUpdate(activityRef.get(), latest);
+                showUpdate(activityRef.get(), "BiliFix " + latest.versionName, latest);
             }
         });
     }
@@ -206,13 +234,17 @@ final class SettingsUiHooks {
         }
     }
 
-    private void showUpdate(Activity activity, UpdateChecker.Release latest) {
+    private void showUpdate(Activity activity, String title, UpdateChecker.Release latest) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
+        // Every release opens with a line for 6.x users; and Android draws bullets without a gap.
+        String notes = latest.notesHtml
+                .replaceFirst("<h\\d>.*/issues/6\".*</h\\d>\n?", "")
+                .replace("<li>", "<li>&nbsp;");
         AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle("BiliFix " + latest.versionName)
-                .setMessage(Html.fromHtml(latest.notesHtml, Html.FROM_HTML_MODE_COMPACT))
+                .setTitle(title)
+                .setMessage(Html.fromHtml(notes, Html.FROM_HTML_MODE_COMPACT))
                 .setNegativeButton("取消", null)
                 .setPositiveButton("下载", (ignored, which) ->
                         open(activity, latest.apkUrl(), "无法打开下载链接"))

@@ -176,6 +176,9 @@ public final class BiliFixModule extends XposedModule implements HookApi {
         feature("system share",
                 () -> new SystemShareHooks(this, classLoader).install(),
                 Setting.SYSTEM_SHARE);
+        feature("startup update check",
+                () -> settingsManager.installStartupUpdateCheck(classLoader),
+                Setting.STARTUP_UPDATE_CHECK);
     }
 
     /** Registers hooks to install once any of the given switches is on. */

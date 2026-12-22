@@ -34,6 +34,7 @@ public final class SettingsManager {
 
     private final HookApi module;
     private final Runnable changeListener;
+    private SettingsUiHooks uiHooks;
     // One bit per Setting, all off by default. Only the main thread writes it.
     private volatile long state;
 
@@ -82,7 +83,14 @@ public final class SettingsManager {
         if (!module.hostVersion().isIncompatible()) {
             new SettingsDeepLinkHooks(module).install(classLoader);
         }
-        new SettingsUiHooks(module, this).install(classLoader);
+        uiHooks = new SettingsUiHooks(module, this);
+        uiHooks.install(classLoader);
+    }
+
+    /** Needs {@link #installUiHooks}: both share the update checker and its dialog. */
+    public void installStartupUpdateCheck(ClassLoader classLoader)
+            throws ReflectiveOperationException {
+        uiHooks.installStartupUpdateCheck(classLoader);
     }
 
     /** Saves a switch and tells the other processes; returns whether it took effect here. */
